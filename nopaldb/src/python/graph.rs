@@ -2182,11 +2182,21 @@ impl PyGraph {
     ///         their top-k inside it with the same scores they would get
     ///         without it, and `label` / `props` can only reduce it, never
     ///         widen it (#214). Ids that do not exist never score.
+    ///     labels (list[str], optional): search several labels with one
+    ///         ranking (#413), each through its own full-text index. Not
+    ///         with `label` or `text_index`. Vector distances are ranked
+    ///         across the labels; BM25 scores are not comparable between
+    ///         indexes, so each label's text ranking enters the fusion as a
+    ///         path of its own and `text_rank` is the rank inside the label.
+    ///
+    /// Without `labels` or `text_index`, the full-text index is the one on
+    /// `label`, or the only one in the graph; several candidates raise an
+    /// error that names them (until 0.11.9 the first one was taken).
     ///
     /// Returns:
     ///     list[dict]: {node_id, score, text_rank, vector_rank[, node]}, best first.
     #[cfg(feature = "hybrid")]
-    #[pyo3(signature = (text=None, vector=None, model=None, k=10, ef=None, label=None, props=None, text_index=None, rrf_k=60.0, hydrate=false, candidates=None))]
+    #[pyo3(signature = (text=None, vector=None, model=None, k=10, ef=None, label=None, props=None, text_index=None, rrf_k=60.0, hydrate=false, candidates=None, labels=None))]
     #[allow(clippy::too_many_arguments)]
     fn search_hybrid(
         &self,
@@ -2202,13 +2212,20 @@ impl PyGraph {
         rrf_k: f32,
         hydrate: bool,
         candidates: Option<Vec<String>>,
+        labels: Option<Vec<String>>,
     ) -> PyResult<Vec<Py<PyDict>>> {
         let graph = self.graph()?;
+        if labels.is_some() && label.is_some() {
+            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>("search_hybrid: pass `label` or `labels`, not both"));
+        }
         let hq = build_hybrid_query(text, vector, model, k, ef, label, props, text_index, rrf_k, candidates)?;
 
         let graph_for_hydrate = graph.clone();
         let hits = to_py_result(crate::python::runtime::block_on(py, async move {
-            graph.search_hybrid(hq).await
+            match labels {
+                Some(labels) => graph.search_hybrid_labels(hq, &labels).await,
+                None => graph.search_hybrid(hq).await,
+            }
         }))?;
         let nodes: Vec<Option<crate::Node>> = if hydrate {
             let ids: Vec<crate::NodeId> = hits.iter().map(|h| h.node_id).collect();

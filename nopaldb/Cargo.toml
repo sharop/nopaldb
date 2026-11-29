@@ -249,6 +249,10 @@ name = "hybrid_test"
 required-features = ["hybrid"]
 
 [[test]]
+name = "hybrid_labels_test"
+required-features = ["hybrid"]
+
+[[test]]
 name = "nql_vector_literal_test"
 required-features = ["hybrid"]
 

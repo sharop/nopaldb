@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Búsqueda híbrida sobre varios labels con un solo ranking** (#413).
+  `search_hybrid(labels=[...])` en Python y `Graph::search_hybrid_labels` en
+  Rust: cada label se busca con su propio índice full-text y los resultados
+  salen en una sola lista. La rama vectorial es un ranking único sobre la
+  unión (la distancia coseno es comparable entre labels); la de texto queda
+  como un ranking por label que entra a la fusión RRF como camino propio,
+  porque los puntajes BM25 de índices distintos no se comparan. `props` y
+  `candidates` aplican a todos los labels. `search_hybrid_explain` todavía no
+  acepta `labels`.
+
+### Changed
+- **La búsqueda híbrida ya no adivina el índice full-text** (#413). Sin
+  `text_index`, el índice es el del `label` del filtro o, sin label, el único
+  del grafo; si no hay ninguno o hay varios, la búsqueda falla con un error
+  que los nombra. Antes tomaba el primero de la lista: sin label, los demás
+  labels nunca se buscaban, y un label sin índice propio usaba el de otro
+  label, cuyos resultados el filtro descartaba (rama de texto vacía, sin
+  error). Aplica también a `hybrid(...)` en NQL.
+
 ## [0.11.8] - 2026-11-28
 
 ### Fixed

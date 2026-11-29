@@ -22,16 +22,21 @@ inspection — see [Explaining a result](#explaining-a-result).
 ## API
 
 - **Rust:** `Graph::search_hybrid(HybridQuery) -> Vec<HybridHit>`.
-- **Python:** `graph.search_hybrid(text=None, vector=None, model=None, k=10, ef=None, label=None, props=None, text_index=None, rrf_k=60.0, hydrate=False, candidates=None)` → `list[dict]` of `{node_id, score, text_rank, vector_rank}` (`hydrate=True` adds each hit's node; `candidates` is a list of node ids that bounds the universe, see [Candidate set](#candidate-set)).
+- **Python:** `graph.search_hybrid(text=None, vector=None, model=None, k=10, ef=None, label=None, props=None, text_index=None, rrf_k=60.0, hydrate=False, candidates=None, labels=None)` → `list[dict]` of `{node_id, score, text_rank, vector_rank}` (`hydrate=True` adds each hit's node; `candidates` is a list of node ids that bounds the universe, see [Candidate set](#candidate-set); `labels` searches several labels with one ranking, see [Several labels](#several-labels)).
+- **Rust:** `Graph::search_hybrid_labels(HybridQuery, &[String]) -> Vec<HybridHit>` — the same search over several labels.
 - **Rust:** `Graph::search_hybrid_explain(HybridQuery) -> HybridExplain` — same search, plus why each hit ranked where it did.
 - **Python:** `graph.search_hybrid_explain(...)` with the same arguments except `hydrate` → `dict`.
 - **MCP:** the `search_hybrid` tool (read-only).
 - **NQL:** `where hybrid(n, "text", "ref_name", "model")` — see below.
 
 Provide `text`, `vector`, or both. `vector` requires `model`. The full-text path
-needs an index created with `create index on <Label>(<property>) type fulltext`;
-if `text_index` is omitted it is auto-discovered (preferring one whose label
-matches the filter). The query text is analyzed with **that index's analyzer**
+needs an index created with `create index on <Label>(<property>) type fulltext`.
+If `text_index` is omitted, the index is the one on the filter's label, or,
+without a label, the only full-text index in the graph. When that leaves none
+or several, the search fails with an error that names them; it never guesses.
+Until 0.11.9 it took the first index in the list: without a label the other
+labels were never searched, and a label with no index of its own got another
+label's, whose hits the label filter then dropped (#413). The query text is analyzed with **that index's analyzer**
 (language stemmer, stop words, accent folding, configured at `create index ...
 with (...)`; see the NQL reference), so for a non-English corpus the BM25
 branch keeps its recall instead of degrading the fusion to vector-only.
@@ -53,6 +58,40 @@ hits = graph.search_hybrid(
 )
 for h in hits:
     print(h["node_id"], h["score"], h["text_rank"], h["vector_rank"])
+```
+
+## Several labels
+
+`labels=["Articulo", "Nota", "Persona"]` (Rust: `search_hybrid_labels`)
+returns one ranking over the three labels, each searched through its own
+full-text index. `props` and `candidates` apply to every label, and
+`candidates` is only reduced by the labels, never widened. Not combinable with
+`label` or `text_index`; a label without a full-text index, or with several,
+is an error when the query has `text`.
+
+The two branches fuse differently, because only one of them can be compared
+across labels:
+
+- **Vector:** a cosine distance means the same in every label, so the branch
+  is one ranking over the union. Each label returns its top `k × overfetch`
+  inside itself and the union is re-ranked by distance.
+- **Text:** a BM25 score does not. Each index has its own vocabulary and
+  document statistics, so the same score means different things in two
+  indexes. Each label's text ranking enters the fusion as a path of its own:
+  a node's text contribution is `1 / (rrf_k + rank in its label)`, and its
+  `text_rank` is that rank. The best text match of every label therefore
+  starts with the same weight, whatever the size of its label.
+
+This is not a global BM25 ranking; it is the order RRF gives to rankers that
+cannot be compared by score. A global BM25 would need statistics shared
+across the indexes, or one index covering several labels. The vector branch
+runs once per label. `search_hybrid_explain` does not take `labels` yet.
+
+```python
+hits = graph.search_hybrid(
+    text="nopal", vector=[...], model="e5-large",
+    k=10, labels=["Articulo", "Nota", "Persona"],
+)
 ```
 
 ## Filter
