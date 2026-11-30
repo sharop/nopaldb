@@ -139,9 +139,13 @@ impl FullTextIndex {
             index.tokenizers().register(&analyzer.tokenizer_name(), build_text_analyzer(&analyzer)?);
         }
 
-        // Create reader
+        // Reload is manual: `commit` reloads the reader right after writing,
+        // and this writer is the only one. `OnCommitWithDelay` was discarded:
+        // it spawns a thread that opens `meta.json` every 500 ms, and on
+        // Windows the commit, which replaces `meta.json` with a rename, fails
+        // with "Access is denied (os error 5)" when it finds the file open.
         let reader = index.reader_builder()
-            .reload_policy(tantivy::ReloadPolicy::OnCommitWithDelay)
+            .reload_policy(tantivy::ReloadPolicy::Manual)
             .try_into()
             .map_err(|e| NopalError::index_error(format!("Failed to create reader: {}", e)))?;
 
@@ -690,6 +694,31 @@ mod tests {
         drop(index);
         let reopened = FullTextIndex::open_existing(path).unwrap();
         assert_eq!(reopened.size(), 600);
+    }
+
+    /// Un índice en disco no lanza el hilo de tantivy que vigila
+    /// `meta.json` (`ReloadPolicy::OnCommitWithDelay`). Ese hilo lo abre cada
+    /// 500 ms, y en Windows el commit, que reemplaza `meta.json` con un
+    /// rename, falla con "Access is denied (os error 5)" si lo pilla abierto:
+    /// un test distinto fallaba al azar en la CI de Windows. El nombre del
+    /// hilo se lee en `/proc`, por eso la guardia corre en Linux; el hilo es
+    /// el mismo en todos los sistemas.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_index_on_disk_does_not_watch_its_meta_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = FullTextIndex::new(Some(dir.path().to_string_lossy().into_owned())).unwrap();
+        index.insert(PropertyValue::String("nopal".to_string()), uuid::Uuid::new_v4()).unwrap();
+        index.flush().unwrap();
+        // `comm` se trunca a 15 bytes: "thread-tantivy-meta-file-watcher"
+        // queda en "thread-tantivy-" (los hilos de indexado son "thrd-…").
+        let watchers: Vec<_> = std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok())
+            .filter(|name| name.trim_end() == "thread-tantivy-")
+            .collect();
+        assert!(watchers.is_empty(), "hilos que vigilan meta.json: {}", watchers.len());
+        index.close().unwrap();
     }
 
     /// Varias revisiones del mismo nodo DENTRO de un lote dejan un solo

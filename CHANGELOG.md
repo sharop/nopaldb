@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Windows: el commit de un índice full-text ya no falla con "Access is
+  denied (os error 5)"**. El reader de tantivy recargaba con un hilo que abre
+  `meta.json` cada 500 ms, y en Windows el commit, que reemplaza ese archivo
+  con un rename, fallaba si lo encontraba abierto: al azar, en cualquier
+  escritura que tocara un índice full-text en disco. Ahora el reader se
+  recarga solo tras cada commit propio, que ya lo hacía; las consultas ven lo
+  mismo que antes.
+
 ## [0.11.9] - 2026-11-30
 
 ### Added
