@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.9] - unreleased
+## [0.11.9] - 2026-11-30
 
 ### Added
 - **Búsqueda híbrida sobre varios labels con un solo ranking** (#413).
