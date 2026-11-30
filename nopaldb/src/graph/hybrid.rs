@@ -375,6 +375,64 @@ pub struct CandidateSetReport {
     pub size: Option<usize>,
 }
 
+/// The two ranked branches of one hybrid search and how each was resolved,
+/// before the fusion. Ranks are 0-based.
+#[cfg(feature = "hybrid")]
+struct Branches {
+    candidates: usize,
+    candidate_source: CandidateSource,
+    allowed_size: Option<usize>,
+    text_ranks: HashMap<NodeId, usize>,
+    text_scores: HashMap<NodeId, f32>,
+    text_index: Option<String>,
+    text_report: Option<BranchReport>,
+    text_path: Option<TextPath>,
+    vector_ranks: HashMap<NodeId, usize>,
+    vector_distances: HashMap<NodeId, f32>,
+    vector_report: Option<BranchReport>,
+    vector_path: Option<VectorPath>,
+    vector_exact: Option<bool>,
+    ef_search: Option<usize>,
+}
+
+/// RRF over the union of the two ranked branches, best `k` first:
+/// `(id, score, text_rank, vector_rank)`. A node appears at most once in
+/// each list.
+#[cfg(feature = "hybrid")]
+fn rrf_fuse(
+    text: &[(NodeId, usize)],
+    vector: &[(NodeId, usize)],
+    rrf_k: f32,
+    k: usize,
+) -> Vec<(NodeId, f32, Option<usize>, Option<usize>)> {
+    let text: HashMap<NodeId, usize> = text.iter().copied().collect();
+    let vector: HashMap<NodeId, usize> = vector.iter().copied().collect();
+    let mut ids: HashSet<NodeId> = HashSet::new();
+    ids.extend(text.keys().copied());
+    ids.extend(vector.keys().copied());
+
+    let mut hits: Vec<_> = ids
+        .into_iter()
+        .map(|id| {
+            let tr = text.get(&id).copied();
+            let vr = vector.get(&id).copied();
+            let mut score = 0.0f32;
+            if let Some(r) = tr {
+                score += 1.0 / (rrf_k + r as f32);
+            }
+            if let Some(r) = vr {
+                score += 1.0 / (rrf_k + r as f32);
+            }
+            (id, score, tr, vr)
+        })
+        .collect();
+
+    // Sort by score desc; break ties by node id for determinism.
+    hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    hits.truncate(k);
+    hits
+}
+
 /// One fused result. `score` is the RRF score (ordering only, not a probability).
 /// `text_rank` / `vector_rank` are the 0-based positions in each path (None if the
 /// node did not appear in that path).
@@ -431,6 +489,135 @@ impl Graph {
         q: HybridQuery,
         any_of: Vec<(String, Vec<PropertyValue>)>,
     ) -> Result<HybridExplain> {
+        let b = self.hybrid_branches(&q, any_of).await?;
+        let text: Vec<(NodeId, usize)> = b.text_ranks.iter().map(|(&id, &r)| (id, r)).collect();
+        let vector: Vec<(NodeId, usize)> = b.vector_ranks.iter().map(|(&id, &r)| (id, r)).collect();
+        let hits = rrf_fuse(&text, &vector, q.rrf_k, q.k)
+            .into_iter()
+            .map(|(node_id, score, text_rank, vector_rank)| ExplainedHit {
+                node_id,
+                score,
+                text_rank,
+                text_score: b.text_scores.get(&node_id).copied(),
+                vector_rank,
+                vector_distance: b.vector_distances.get(&node_id).copied(),
+            })
+            .collect();
+
+        Ok(HybridExplain {
+            hits,
+            k: q.k,
+            rrf_k: q.rrf_k,
+            overfetch: q.overfetch,
+            candidates: b.candidates,
+            ef_search: b.ef_search,
+            text_index: b.text_index,
+            allowed_set_size: b.allowed_size,
+            candidate_set: CandidateSetReport {
+                source: b.candidate_source,
+                caller_size: q.candidates.len(),
+                size: b.allowed_size,
+            },
+            text: b.text_report,
+            vector: b.vector_report,
+            vector_path: b.vector_path,
+            vector_exact: b.vector_exact,
+            text_path: b.text_path,
+        })
+    }
+
+    /// Hybrid search over several labels with one ranking (#413).
+    ///
+    /// Same request as [`Graph::search_hybrid`], with `labels` in place of
+    /// the label of `q.filter`: each label keeps its own full-text index and
+    /// the hits of all of them come back in one fused list. `q.filter.props`
+    /// applies to every label, and `q.candidates` is only reduced by the
+    /// labels, never widened.
+    ///
+    /// The two branches fuse differently because only one of them is
+    /// comparable across labels. A cosine distance means the same in every
+    /// label, so the vector branch is one ranking over the union: each label
+    /// returns its top `k × overfetch` inside itself, and the union is
+    /// re-ranked by distance (the best of the union is the best of the
+    /// per-label bests). A BM25 score is not: each index has its own
+    /// vocabulary and document statistics, so the same score means different
+    /// things in two indexes. The text branch therefore stays one ranked list
+    /// per label, and each list enters the RRF fusion as a path of its own:
+    /// a node's text contribution is `1 / (rrf_k + rank in its label)`, and
+    /// `text_rank` in the hits is that rank. Fusing by position this way is
+    /// not a global BM25 ranking; it is the order RRF gives to several
+    /// rankers that cannot be compared by score. A global BM25 would need
+    /// shared statistics across the indexes, or one index covering every
+    /// label; it was left out of this version because both change the
+    /// indexes themselves, and the fusion answers the request without that.
+    ///
+    /// Errors: an empty `labels`, `q.text_index` set (each label resolves
+    /// its own), `q.filter.label` set, or, with `text`, a label without a
+    /// full-text index or with several (the error names them). The vector
+    /// branch runs once per label.
+    #[cfg(feature = "hybrid")]
+    pub async fn search_hybrid_labels(&self, q: HybridQuery, labels: &[String]) -> Result<Vec<HybridHit>> {
+        if labels.is_empty() {
+            return Err(NopalError::Custom("search_hybrid_labels: `labels` is empty".into()));
+        }
+        if q.text_index.is_some() {
+            return Err(NopalError::Custom(
+                "search_hybrid_labels: `text_index` names one index, and each label resolves its own; \
+                 leave it unset"
+                    .into(),
+            ));
+        }
+        if q.filter.as_ref().is_some_and(|f| f.label.is_some()) {
+            return Err(NopalError::Custom(
+                "search_hybrid_labels: give the labels in `labels`, not in `filter.label`".into(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        let labels: Vec<&String> = labels.iter().filter(|l| seen.insert(l.as_str())).collect();
+        // Resolve every index before searching, so a missing one fails the
+        // call instead of leaving a label out of the ranking.
+        let mut text_indexes = Vec::with_capacity(labels.len());
+        for label in &labels {
+            text_indexes.push(match q.text {
+                Some(_) => Some(self.resolve_fulltext_index(None, Some(label.as_str())).await?),
+                None => None,
+            });
+        }
+        let props = q.filter.as_ref().map(|f| f.props.clone()).unwrap_or_default();
+        let candidates = q.k.saturating_mul(q.overfetch).max(q.k);
+
+        // A node has one label, so the per-label text ranks never collide:
+        // each label's list enters the fusion as a path of its own.
+        let mut text: Vec<(NodeId, usize)> = Vec::new();
+        let mut vector: Vec<(NodeId, f32)> = Vec::new();
+        for (label, text_index) in labels.iter().zip(text_indexes) {
+            let mut lq = q.clone();
+            lq.text_index = text_index;
+            lq.filter = Some(HybridFilter { label: Some((*label).clone()), props: props.clone() });
+            let b = self.hybrid_branches(&lq, Vec::new()).await?;
+            text.extend(b.text_ranks);
+            vector.extend(b.vector_distances);
+        }
+        // Same tie-break as the vector branch itself: distance, then id.
+        vector.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        vector.truncate(candidates);
+        let vector: Vec<(NodeId, usize)> = vector.into_iter().enumerate().map(|(r, (id, _))| (id, r)).collect();
+
+        Ok(rrf_fuse(&text, &vector, q.rrf_k, q.k)
+            .into_iter()
+            .map(|(node_id, score, text_rank, vector_rank)| HybridHit { node_id, score, text_rank, vector_rank })
+            .collect())
+    }
+
+    /// The two ranked branches of a hybrid search, before the fusion: what
+    /// [`Self::search_hybrid_explain_with`] fuses for one label and
+    /// [`Self::search_hybrid_labels`] fuses across several.
+    #[cfg(feature = "hybrid")]
+    async fn hybrid_branches(
+        &self,
+        q: &HybridQuery,
+        any_of: Vec<(String, Vec<PropertyValue>)>,
+    ) -> Result<Branches> {
         if q.text.is_none() && q.vector.is_none() {
             return Err(NopalError::Custom(
                 "search_hybrid: provide at least one of `text` or `vector`".into(),
@@ -490,7 +677,8 @@ impl Graph {
         let mut text_report: Option<BranchReport> = None;
         let mut text_path_used: Option<TextPath> = None;
         if let Some(text) = &q.text {
-            let index_name = self.resolve_fulltext_index(q.text_index.as_deref(), q.filter.as_ref()).await?;
+            let label = q.filter.as_ref().and_then(|f| f.label.as_deref());
+            let index_name = self.resolve_fulltext_index(q.text_index.as_deref(), label).await?;
             let fq = IndexQuery::FullText(text.clone());
             // Pedir a tantivy solo lo que la rama usa (#174): `candidates`,
             // y ×4 mientras el filtro deje menos, hasta el tope de siempre
@@ -637,61 +825,21 @@ impl Graph {
             }
         }
 
-        // 4. RRF fusion over the union of both paths.
-        let mut ids: HashSet<NodeId> = HashSet::new();
-        ids.extend(text_ranks.keys().copied());
-        ids.extend(vector_ranks.keys().copied());
-
-        let mut hits: Vec<ExplainedHit> = ids
-            .into_iter()
-            .map(|id| {
-                let tr = text_ranks.get(&id).copied();
-                let vr = vector_ranks.get(&id).copied();
-                let mut score = 0.0f32;
-                if let Some(r) = tr {
-                    score += 1.0 / (q.rrf_k + r as f32);
-                }
-                if let Some(r) = vr {
-                    score += 1.0 / (q.rrf_k + r as f32);
-                }
-                ExplainedHit {
-                    node_id: id,
-                    score,
-                    text_rank: tr,
-                    text_score: text_scores.get(&id).copied(),
-                    vector_rank: vr,
-                    vector_distance: vector_distances.get(&id).copied(),
-                }
-            })
-            .collect();
-
-        // Sort by score desc; break ties by node id for determinism.
-        hits.sort_by(|a, b| {
-            b.score
-                .total_cmp(&a.score)
-                .then_with(|| a.node_id.cmp(&b.node_id))
-        });
-        hits.truncate(q.k);
-
-        Ok(HybridExplain {
-            hits,
-            k: q.k,
-            rrf_k: q.rrf_k,
-            overfetch: q.overfetch,
+        Ok(Branches {
             candidates,
-            ef_search: ef_used,
+            candidate_source,
+            allowed_size: allowed.as_ref().map(|s| s.len()),
+            text_ranks,
+            text_scores,
             text_index: text_index_used,
-            allowed_set_size: allowed.as_ref().map(|s| s.len()),
-            candidate_set: CandidateSetReport {
-                source: candidate_source,
-                caller_size: q.candidates.len(),
-                size: allowed.as_ref().map(|s| s.len()),
-            },
-            text: text_report,
-            vector: vector_report,
+            text_report,
+            text_path: text_path_used,
+            vector_ranks,
+            vector_distances,
+            vector_report,
             vector_path: vector_path_used,
             vector_exact: vector_exact_used,
-            text_path: text_path_used,
+            ef_search: ef_used,
         })
     }
 
@@ -1089,19 +1237,22 @@ impl Graph {
         Ok(best)
     }
 
-    /// Resolve the full-text index to query: the caller-provided name, or the
-    /// first `FullText` index (preferring one whose label matches the filter).
+    /// Resolve the full-text index to query: the caller-provided name, or
+    /// the only `FullText` index that fits — the one on `label`, or, without
+    /// a label, the only one in the graph.
+    ///
+    /// Anything else is an error that names the indexes, not a guess. Until
+    /// 0.11.9 this took the first index in the list (#413): with no label
+    /// and several indexes the other labels were never searched, and with a
+    /// label that had no index it took another label's, whose hits the label
+    /// filter then dropped — an empty text branch with no error either way.
     #[cfg(feature = "hybrid")]
-    async fn resolve_fulltext_index(
-        &self,
-        given: Option<&str>,
-        filter: Option<&HybridFilter>,
-    ) -> Result<String> {
+    async fn resolve_fulltext_index(&self, given: Option<&str>, label: Option<&str>) -> Result<String> {
         if let Some(name) = given {
             return Ok(name.to_string());
         }
         let metas = self.index_manager.list_indexes().await;
-        let fulltext: Vec<_> = metas
+        let mut fulltext: Vec<_> = metas
             .into_iter()
             .filter(|m| m.index_type == IndexType::FullText)
             .collect();
@@ -1112,12 +1263,33 @@ impl Graph {
                     .to_string(),
             ));
         }
-        let wanted_label = filter.and_then(|f| f.label.as_deref());
-        let chosen = wanted_label
-            .and_then(|label| fulltext.iter().find(|m| m.label == label))
-            .or_else(|| fulltext.first())
-            .unwrap();
-        Ok(chosen.name.clone())
+        if let Some(label) = label {
+            fulltext.retain(|m| m.label == label);
+        }
+        fulltext.sort_by(|a, b| a.name.cmp(&b.name));
+        let names = || {
+            fulltext
+                .iter()
+                .map(|m| format!("`{}` ({}.{})", m.name, m.label, m.property))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        match (fulltext.len(), label) {
+            (1, _) => Ok(fulltext[0].name.clone()),
+            (0, Some(label)) => Err(NopalError::index_error(format!(
+                "search_hybrid: label `{label}` has no full-text index — create one with \
+                 `create index on {label}(<property>) type fulltext`"
+            ))),
+            (_, Some(label)) => Err(NopalError::index_error(format!(
+                "search_hybrid: label `{label}` has several full-text indexes ({}); pick one with `text_index`",
+                names()
+            ))),
+            (_, None) => Err(NopalError::index_error(format!(
+                "search_hybrid: several full-text indexes exist ({}); pick one with `text_index`, \
+                 restrict to a label, or search several labels with `labels`",
+                names()
+            ))),
+        }
     }
 }
 

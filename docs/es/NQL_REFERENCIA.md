@@ -546,7 +546,7 @@ Reglas: `vector` es una lista no vacía de números (se aceptan enteros y
 exige `model`; una llamada da o el nodo de referencia o el literal, no ambos.
 Opciones con nombre de `hybrid`: `rrf_k` (número > 0, default 60), `ef_search`
 (entero ≥ 1, default 100), `overfetch` (entero ≥ 1, default 4), `text_index`
-(cadena; default: el primer índice full-text del label). Una opción
+(cadena; default: el índice full-text del label, que debe ser uno solo: ninguno o varios es un error que los nombra; hasta 0.11.9 se tomaba el primero). Una opción
 desconocida, un valor del tipo equivocado o un número incorrecto de
 posicionales es un error de validación que nombra el problema; ninguna otra
 función acepta opciones con nombre.

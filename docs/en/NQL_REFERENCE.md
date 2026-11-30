@@ -540,7 +540,7 @@ Rules: `vector` is a non-empty list of numbers (integers are accepted, and
 `model`; a call gives either a reference node or a literal, not both. Named
 options of `hybrid`: `rrf_k` (number > 0, default 60), `ef_search` (integer
 ≥ 1, default 100), `overfetch` (integer ≥ 1, default 4), `text_index` (string,
-default: the first full-text index matching the label). Unknown options, wrong
+default: the label's full-text index, which must be the only one: none or several is an error that names them; until 0.11.9 the first one was taken). Unknown options, wrong
 value kinds, or a wrong number of positional arguments are validation errors
 that name the problem; no other function accepts named options.
 

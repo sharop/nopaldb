@@ -308,6 +308,7 @@ class Graph:
         rrf_k: float = 60.0,
         hydrate: bool = False,
         candidates: Optional[list[str]] = None,
+        labels: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]: ...
     # Misma búsqueda que search_hybrid, más la traza de por qué cada hit
     # quedó donde quedó: scores crudos por rama, configuración efectiva,
