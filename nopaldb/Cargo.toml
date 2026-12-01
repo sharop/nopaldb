@@ -253,6 +253,34 @@ name = "hybrid_labels_test"
 required-features = ["hybrid"]
 
 [[test]]
+name = "candidate_set_test"
+required-features = ["hybrid"]
+
+[[test]]
+name = "community_universe_test"
+required-features = ["hybrid"]
+
+[[test]]
+name = "fulltext_natural_text_test"
+required-features = ["hybrid"]
+
+[[test]]
+name = "hybrid_selective_filter_test"
+required-features = ["hybrid"]
+
+[[test]]
+name = "nql_search_several_patterns_test"
+required-features = ["hybrid"]
+
+[[test]]
+name = "nql_two_hops_test"
+required-features = ["hybrid"]
+
+[[test]]
+name = "nql_where_candidates_test"
+required-features = ["hybrid"]
+
+[[test]]
 name = "nql_vector_literal_test"
 required-features = ["hybrid"]
 

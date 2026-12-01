@@ -65,6 +65,7 @@ fn set(items: &[&str]) -> BTreeSet<String> {
     items.iter().map(|x| x.to_string()).collect()
 }
 
+#[cfg(feature = "hybrid")]
 async fn parse_error(graph: &Graph, q: &str) -> String {
     match graph.execute_nql(q).await {
         Ok(_) => panic!("{q} debía fallar"),

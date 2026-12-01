@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   escritura que tocara un índice full-text en disco. Ahora el reader se
   recarga solo tras cada commit propio, que ya lo hacía; las consultas ven lo
   mismo que antes.
+- **`cargo test` con las features por defecto vuelve a compilar.** Siete
+  tests de búsqueda híbrida no declaraban `required-features = ["hybrid"]` y
+  un helper de otro solo se usaba con `hybrid`; la CI no lo veía porque los
+  compilaba siempre con esa feature. Un paso nuevo de la CI compila los tests
+  con las features por defecto.
 
 ## [0.11.9] - 2026-11-30
 

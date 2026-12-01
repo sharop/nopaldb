@@ -87,6 +87,13 @@ jobs:
       - name: Tests compile-check without analytics (hybrid)
         run: cargo check -p nopaldb --features hybrid --tests
 
+      # Con las features por defecto, `cargo test` compila todo test sin
+      # `required-features`: siete tests de búsqueda híbrida no lo declaraban
+      # y no compilaban sin `hybrid`, y nadie lo veía porque la CI siempre
+      # los compilaba con él.
+      - name: Tests compile-check with default features
+        run: cargo check -p nopaldb --tests
+
       - name: Clippy (semantic)
         run: cargo clippy -p nopaldb --features semantic -- -D warnings
 
