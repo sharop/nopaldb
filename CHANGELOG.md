@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.10] - unreleased
+## [0.11.10] - 2026-12-01
 
 ### Fixed
 - **Windows: el commit de un índice full-text ya no falla con "Access is
