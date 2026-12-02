@@ -593,6 +593,18 @@ NOPALDB_BENCH_DATA=~/nopaldb-212 NOPALDB_BENCH_MODEL=minilm \
 `NOPALDB_BENCH_EF` (`30,100`) change the run; the bench also prints a PPR row
 and the recall@10 of every type for each graph.
 
+Three more rows measure planning ideas, not shipped features:
+
+- `plan oráculo` walks only `ABOUT` and the relations of the question's
+  evidences, from the same seeds.
+- `anclas por texto + BFS` starts from entities instead of paragraphs: the
+  two best matches of the question in a full-text index on `Entity.name`.
+- `anclas por texto + plan oráculo` combines both.
+
+Every top 10 is filled with the hybrid, so for each row the bench also
+prints the context set: the paragraphs the strategy hands over before the
+filling, with its size, precision and recall.
+
 ### Regression gate
 
 The `retrieval-quality` workflow runs this bench every night, and on every
