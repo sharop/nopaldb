@@ -113,6 +113,90 @@
       },
       "recall@5": 0.616,
       "strategy": "PPR reordena semillas (s=5)"
+    },
+    {
+      "ef": 100,
+      "kg": "completo",
+      "mrr": 0.908,
+      "recall@10": 0.897,
+      "recall@10 by type": {
+        "bridge_comparison": 0.858,
+        "comparison": 0.931,
+        "compositional": 0.914,
+        "inference": 0.833
+      },
+      "recall@5": 0.617,
+      "strategy": "plan oráculo (s=5)"
+    },
+    {
+      "ef": 100,
+      "kg": "sin la muestra",
+      "mrr": 0.908,
+      "recall@10": 0.71,
+      "recall@10 by type": {
+        "bridge_comparison": 0.554,
+        "comparison": 0.931,
+        "compositional": 0.656,
+        "inference": 0.739
+      },
+      "recall@5": 0.617,
+      "strategy": "plan oráculo (s=5)"
+    },
+    {
+      "ef": 100,
+      "kg": "completo",
+      "mrr": 0.99,
+      "recall@10": 0.945,
+      "recall@10 by type": {
+        "bridge_comparison": 0.95,
+        "comparison": 0.961,
+        "compositional": 0.939,
+        "inference": 0.919
+      },
+      "recall@5": 0.937,
+      "strategy": "anclas por texto + BFS"
+    },
+    {
+      "ef": 100,
+      "kg": "completo",
+      "mrr": 0.99,
+      "recall@10": 0.945,
+      "recall@10 by type": {
+        "bridge_comparison": 0.951,
+        "comparison": 0.961,
+        "compositional": 0.94,
+        "inference": 0.914
+      },
+      "recall@5": 0.939,
+      "strategy": "anclas por texto + plan oráculo"
+    },
+    {
+      "ef": 100,
+      "kg": "sin la muestra",
+      "mrr": 0.99,
+      "recall@10": 0.743,
+      "recall@10 by type": {
+        "bridge_comparison": 0.607,
+        "comparison": 0.99,
+        "compositional": 0.661,
+        "inference": 0.779
+      },
+      "recall@5": 0.716,
+      "strategy": "anclas por texto + BFS"
+    },
+    {
+      "ef": 100,
+      "kg": "sin la muestra",
+      "mrr": 0.99,
+      "recall@10": 0.745,
+      "recall@10 by type": {
+        "bridge_comparison": 0.61,
+        "comparison": 0.99,
+        "compositional": 0.664,
+        "inference": 0.784
+      },
+      "recall@5": 0.717,
+      "strategy": "anclas por texto + plan oráculo"
     }
   ],
   "seeds": 5

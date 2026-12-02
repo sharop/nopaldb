@@ -39,6 +39,21 @@
 //!   híbrida por construcción: la expansión solo llena los puestos 6–10.
 //! - `híbrida+PPR`: igual, con la expansión ordenada por Personalized
 //!   PageRank sembrado en las semillas (peso = score de la híbrida).
+//! - `plan oráculo`: el BFS de `híbrida+BFS`, mismas
+//!   semillas y límites, que solo recorre `ABOUT` y las relaciones de las
+//!   evidencias de la pregunta. Es el techo de filtrar por relación sobre
+//!   las mismas semillas, no el de un planificador. Las tripletas solo de la
+//!   muestra son `EVAL_<relación>`: con el KG completo el plan incluye las
+//!   dos formas.
+//! - `anclas por texto + BFS`: en vez de párrafos, las
+//!   semillas son entidades. La pregunta se busca en el índice full-text de
+//!   `Entity.name` y se toman las 2 primeras (un resolvedor de anclas sin
+//!   modelo); luego el mismo BFS. En 2WikiMultiHopQA los nombres son títulos
+//!   que aparecen tal cual en la pregunta: es el mejor caso para este
+//!   resolvedor, y 2 anclas es el número típico del dataset (1 o 2).
+//! - `anclas por texto + plan oráculo`: las mismas anclas con el filtro de
+//!   relaciones de `plan oráculo`. Mide cuánto ruido de anclas imperfectas
+//!   quita un plan correcto.
 //! - `PPR reordena semillas`: el vecindario entero, semillas incluidas,
 //!   ordenado por PPR. Los scores de RRF son casi iguales entre sí
 //!   (1/(60 + rango)), así que como peso apenas distinguen a las semillas y
@@ -55,6 +70,17 @@
 //! default 1000, semilla 212): recall@k = |top-k ∩ oro| / |oro|, promediado;
 //! MRR = 1 / posición del primer párrafo del oro en el top 10 (0 si no
 //! está). Y el recall@10 por tipo de pregunta.
+//!
+//! **Conjunto de contexto.** El top 10 de toda estrategia se rellena con la
+//! híbrida, así que una precisión@10 solo repetiría el recall@10. Lo que
+//! distingue a las expansiones es el conjunto de párrafos que entregan,
+//! antes de rellenar: las semillas más los párrafos del vecindario. De él,
+//! por pregunta y promediados: tamaño, precisión = |conjunto ∩ oro| /
+//! |conjunto| y recall = |conjunto ∩ oro| / |oro|. Para `vector` e `híbrida`
+//! el conjunto es su top 10; para las filas de anclas, los párrafos que
+//! alcanza el BFS. El gate solo compara el recall@10. En stderr, la calidad
+//! del resolvedor: anclas por pregunta y la fracción cuyo párrafo propio es
+//! del oro.
 //!
 //! Correr: `NOPALDB_BENCH_DATA=<dir> make bench BENCH=retrieval_quality`.
 //! `NOPALDB_BENCH_MODEL` (default `minilm`), `NOPALDB_BENCH_EF` (default
@@ -82,6 +108,8 @@ const MODEL: &str = "m";
 const DEPTH: usize = 3;
 const MAX_NODES: usize = 200;
 const MAX_EDGES_PER_NODE: usize = 64;
+/// Entities the full-text anchor resolver takes per question.
+const ANCHOR_K: usize = 2;
 const TYPES: [&str; 4] = ["compositional", "comparison", "inference", "bridge_comparison"];
 
 fn env_or(name: &str, default: &str) -> String {
@@ -150,6 +178,8 @@ struct Corpus {
     _dir: tempfile::TempDir,
     chunk_of_title: HashMap<String, NodeId>,
     title_of_chunk: HashMap<NodeId, String>,
+    /// The paragraph of each title's entity.
+    chunk_of_entity: HashMap<NodeId, NodeId>,
     /// Edge types of the triples that also appear outside the sample.
     shared_types: Vec<String>,
     /// Edge types of every triple.
@@ -207,6 +237,7 @@ async fn build(dir: &Path, model: &str, questions: &[Question], evaluated: &Hash
     let mut chunk_of_title = HashMap::new();
     let mut title_of_chunk = HashMap::new();
     let mut entity: HashMap<String, NodeId> = HashMap::new();
+    let mut chunk_of_entity = HashMap::new();
     let mut shared_types = HashSet::new();
     let mut all_types = HashSet::new();
     let (mut eval_triples, mut shared_triples) = (0, 0);
@@ -224,6 +255,7 @@ async fn build(dir: &Path, model: &str, questions: &[Question], evaluated: &Hash
             chunk_of_title.insert(title.to_string(), id);
             title_of_chunk.insert(id, title.to_string());
             entity.insert(title.to_string(), eid);
+            chunk_of_entity.insert(eid, id);
         }
         for ((a, rel, b), shared) in &triples {
             let mut id_of = |k: &str| -> Option<(NodeId, Node)> {
@@ -257,6 +289,7 @@ async fn build(dir: &Path, model: &str, questions: &[Question], evaluated: &Hash
         graph.add_node_embeddings(MODEL, items).await.expect("embeddings");
     }
     graph.create_index("Chunk", "text", nopaldb::index::IndexType::FullText).await.expect("fulltext");
+    graph.create_index("Entity", "name", nopaldb::index::IndexType::FullText).await.expect("fulltext entity");
     graph.get_or_build_embedding_index(MODEL).await.expect("hnsw");
     eprintln!(
         "built in {:.0} s: {} chunks, {} entities, {} triples ({} also outside the sample)",
@@ -270,7 +303,7 @@ async fn build(dir: &Path, model: &str, questions: &[Question], evaluated: &Hash
     all_types.push("ABOUT".into());
     let mut shared_types: Vec<String> = shared_types.into_iter().collect();
     shared_types.push("ABOUT".into());
-    Corpus { graph, _dir: tmp, chunk_of_title, title_of_chunk, shared_types, all_types, eval_triples, shared_triples }
+    Corpus { graph, _dir: tmp, chunk_of_title, title_of_chunk, chunk_of_entity, shared_types, all_types, eval_triples, shared_triples }
 }
 
 #[derive(Default, Clone)]
@@ -280,6 +313,9 @@ struct Score {
     mrr: f64,
     n: usize,
     by_type: HashMap<String, (f64, usize)>,
+    set_size: f64,
+    set_precision: f64,
+    set_recall: f64,
 }
 
 impl Score {
@@ -293,6 +329,15 @@ impl Score {
         let t = self.by_type.entry(kind.to_string()).or_default();
         t.0 += r10;
         t.1 += 1;
+    }
+
+    /// The context set of the same question: the paragraphs the strategy
+    /// hands over before the top 10 is filled.
+    fn add_set(&mut self, set: &HashSet<NodeId>, gold: &HashSet<NodeId>) {
+        let found = set.intersection(gold).count() as f64;
+        self.set_size += set.len() as f64;
+        self.set_precision += if set.is_empty() { 0.0 } else { found / set.len() as f64 };
+        self.set_recall += found / gold.len() as f64;
     }
 
     fn json(&self, name: &str, ef: usize, kg: &str) -> serde_json::Value {
@@ -310,6 +355,9 @@ impl Score {
             "recall@10": round(self.r10 / n),
             "mrr": round(self.mrr / n),
             "recall@10 by type": by_type,
+            "set size": (self.set_size / n * 10.0).round() / 10.0,
+            "set precision": round(self.set_precision / n),
+            "set recall": round(self.set_recall / n),
         })
     }
 
@@ -320,11 +368,14 @@ impl Score {
             .map(|t| self.by_type.get(*t).map_or("—".into(), |(s, c)| format!("{:.3}", s / *c as f64)))
             .collect();
         format!(
-            "| {name} | {ef} | {kg} | {:.3} | {:.3} | {:.3} | {} |",
+            "| {name} | {ef} | {kg} | {:.3} | {:.3} | {:.3} | {} | {:.1} | {:.3} | {:.3} |",
             self.r5 / n,
             self.r10 / n,
             self.mrr / n,
-            types.join(" | ")
+            types.join(" | "),
+            self.set_size / n,
+            self.set_precision / n,
+            self.set_recall / n
         )
     }
 }
@@ -424,10 +475,10 @@ fn main() {
         let c = build(&dir, &model, &questions, &evaluated).await;
         eprintln!("triples only in the sample: {}, also outside: {}", c.eval_triples, c.shared_triples);
         println!(
-            "| estrategia | ef | KG | recall@5 | recall@10 | MRR | {} |",
+            "| estrategia | ef | KG | recall@5 | recall@10 | MRR | {} | conjunto | precisión | recall conj. |",
             TYPES.iter().map(|t| format!("r@10 {t}")).collect::<Vec<_>>().join(" | ")
         );
-        println!("|---|---|---|---|---|---|---|---|---|---|");
+        println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         for &ef in &efs {
             let mut vector = Score::default();
             let mut hybrid = Score::default();
@@ -435,6 +486,11 @@ fn main() {
             let mut bfs = vec![Score::default(); 2];
             let mut ppr = vec![Score::default(); 2];
             let mut ppr_all = vec![Score::default(); 2];
+            let mut oracle = vec![Score::default(); 2];
+            let mut anchors_bfs = vec![Score::default(); 2];
+            let mut anchors_plan = vec![Score::default(); 2];
+            // Anchors found, and those whose own paragraph is gold.
+            let (mut anchors_found, mut anchors_gold) = (0usize, 0usize);
             let t = Instant::now();
             for &i in &picked {
                 let q = &questions[i];
@@ -446,6 +502,7 @@ fn main() {
                 vq.ef_search = Some(ef);
                 let v: Vec<NodeId> = c.graph.search_hybrid(vq).await.expect("vector").into_iter().map(|h| h.node_id).collect();
                 vector.add(&v, &gold, &q.kind);
+                vector.add_set(&v.iter().copied().collect(), &gold);
 
                 let mut hq = HybridQuery::new();
                 hq.text = Some(q.text.clone());
@@ -456,10 +513,67 @@ fn main() {
                 let hits = c.graph.search_hybrid(hq).await.unwrap_or_else(|e| panic!("{:?}: {e}", q.text));
                 let h: Vec<NodeId> = hits.iter().map(|h| h.node_id).collect();
                 hybrid.add(&h, &gold, &q.kind);
+                hybrid.add_set(&h.iter().copied().collect(), &gold);
 
                 let seed_ids: Vec<NodeId> = h.iter().take(seeds).copied().collect();
                 let weights: HashMap<NodeId, f64> = hits.iter().take(seeds).map(|h| (h.node_id, h.score as f64)).collect();
+                let relations: HashSet<&str> = q.evidences.iter().map(|e| e.1.as_str()).collect();
+                let mut eq = HybridQuery::new();
+                eq.text = Some(q.text.clone());
+                eq.k = ANCHOR_K;
+                eq.filter = Some(HybridFilter { label: Some("Entity".into()), props: vec![] });
+                let anchors: Vec<NodeId> = c
+                    .graph
+                    .search_hybrid(eq)
+                    .await
+                    .unwrap_or_else(|e| panic!("{:?}: {e}", q.text))
+                    .iter()
+                    .map(|h| h.node_id)
+                    .collect();
+                anchors_found += anchors.len();
+                anchors_gold += anchors.iter().filter(|id| c.chunk_of_entity.get(id).is_some_and(|ch| gold.contains(ch))).count();
                 for (j, (_, types)) in kgs.iter().enumerate() {
+                    let context = |expanded: &mut dyn Iterator<Item = NodeId>| -> HashSet<NodeId> {
+                        seed_ids.iter().copied().chain(expanded).collect()
+                    };
+                    // The plan: ABOUT and the question's relations, as far as
+                    // this KG has them.
+                    let plan: Vec<String> = types
+                        .iter()
+                        .filter(|t| *t == "ABOUT" || relations.contains(t.trim_start_matches("EVAL_")))
+                        .cloned()
+                        .collect();
+                    let opts = ExpandOptions {
+                        direction: Direction::Both,
+                        edge_types: Some(plan.clone()),
+                        max_nodes: MAX_NODES,
+                        max_edges_per_node: Some(MAX_EDGES_PER_NODE),
+                        ..ExpandOptions::default()
+                    };
+                    let nb = c.graph.neighborhood(&seed_ids, DEPTH, &opts).await.expect("oracle");
+                    let expanded: Vec<NodeId> =
+                        nb.nodes.iter().map(|n| n.id).filter(|id| c.title_of_chunk.contains_key(id)).collect();
+                    oracle[j].add(&ranked_list(&seed_ids, expanded.iter().copied(), &h), &gold, &q.kind);
+                    oracle[j].add_set(&context(&mut expanded.iter().copied()), &gold);
+
+                    for (score, edge_types) in [(&mut anchors_bfs[j], types), (&mut anchors_plan[j], &plan)] {
+                        let opts = ExpandOptions {
+                            direction: Direction::Both,
+                            edge_types: Some(edge_types.clone()),
+                            max_nodes: MAX_NODES,
+                            max_edges_per_node: Some(MAX_EDGES_PER_NODE),
+                            ..ExpandOptions::default()
+                        };
+                        let reached: Vec<NodeId> = if anchors.is_empty() {
+                            Vec::new()
+                        } else {
+                            let nb = c.graph.neighborhood(&anchors, DEPTH, &opts).await.expect("anchors");
+                            nb.nodes.iter().map(|n| n.id).filter(|id| c.title_of_chunk.contains_key(id)).collect()
+                        };
+                        score.add(&ranked_list(&[], reached.iter().copied(), &h), &gold, &q.kind);
+                        score.add_set(&reached.iter().copied().collect(), &gold);
+                    }
+
                     let mut opts = ExpandOptions {
                         direction: Direction::Both,
                         edge_types: Some(types.clone()),
@@ -468,8 +582,10 @@ fn main() {
                         ..ExpandOptions::default()
                     };
                     let nb = c.graph.neighborhood(&seed_ids, DEPTH, &opts).await.expect("bfs");
-                    let expanded = nb.nodes.iter().map(|n| n.id).filter(|id| c.title_of_chunk.contains_key(id));
-                    bfs[j].add(&ranked_list(&seed_ids, expanded, &h), &gold, &q.kind);
+                    let expanded: Vec<NodeId> =
+                        nb.nodes.iter().map(|n| n.id).filter(|id| c.title_of_chunk.contains_key(id)).collect();
+                    bfs[j].add(&ranked_list(&seed_ids, expanded.iter().copied(), &h), &gold, &q.kind);
+                    bfs[j].add_set(&context(&mut expanded.iter().copied()), &gold);
 
                     opts.rank = Rank::Ppr { alpha: 0.15, iterations: 20, candidate_factor: 5, seed_weights: Some(weights.clone()) };
                     let nb = c.graph.neighborhood(&seed_ids, DEPTH, &opts).await.expect("ppr");
@@ -482,15 +598,25 @@ fn main() {
                     by_score.sort_by(|a, b| b.1.total_cmp(&a.1));
                     let by_score: Vec<NodeId> = by_score.into_iter().map(|(id, _)| id).collect();
                     ppr[j].add(&ranked_list(&seed_ids, by_score.iter().copied(), &h), &gold, &q.kind);
+                    ppr[j].add_set(&context(&mut by_score.iter().copied()), &gold);
                     ppr_all[j].add(&ranked_list(&[], by_score.iter().copied(), &h), &gold, &q.kind);
+                    ppr_all[j].add_set(&context(&mut by_score.iter().copied()), &gold);
                 }
             }
             eprintln!("ef {ef}: {} questions in {:.0} s", picked.len(), t.elapsed().as_secs_f64());
+            eprintln!(
+                "anchors by text: {:.2} per question, {:.3} with a gold paragraph of their own",
+                anchors_found as f64 / picked.len() as f64,
+                anchors_gold as f64 / anchors_found.max(1) as f64
+            );
             let mut scored = vec![(vector, "vector".to_string(), "—"), (hybrid, "híbrida".to_string(), "—")];
             for (j, (kg, _)) in kgs.iter().enumerate() {
                 scored.push((bfs[j].clone(), format!("híbrida+BFS (s={seeds})"), *kg));
                 scored.push((ppr[j].clone(), format!("híbrida+PPR (s={seeds})"), *kg));
                 scored.push((ppr_all[j].clone(), format!("PPR reordena semillas (s={seeds})"), *kg));
+                scored.push((oracle[j].clone(), format!("plan oráculo (s={seeds})"), *kg));
+                scored.push((anchors_bfs[j].clone(), "anclas por texto + BFS".to_string(), *kg));
+                scored.push((anchors_plan[j].clone(), "anclas por texto + plan oráculo".to_string(), *kg));
             }
             for (score, name, kg) in &scored {
                 println!("{}", score.row(name, ef, kg));
