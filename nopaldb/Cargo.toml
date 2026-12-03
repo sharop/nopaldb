@@ -257,6 +257,10 @@ name = "candidate_set_test"
 required-features = ["hybrid"]
 
 [[test]]
+name = "anchors_test"
+required-features = ["hybrid"]
+
+[[test]]
 name = "community_universe_test"
 required-features = ["hybrid"]
 

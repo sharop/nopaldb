@@ -399,7 +399,7 @@ loading and the result classes. Everything else has a one-line entry in the
 | Point reads and neighbours | `get_node(s)`, `get_edge(s)`, `neighbors`, `degree`, `neighborhood`, `shortest_path` | [GraphRAG](../GRAPHRAG.md) |
 | Idempotent writes | `upsert`, `upsert_many`, `delete(label, key, value)` | [API cheat sheet](API_CHEATSHEET.md) |
 | Indexes | `create_index`, `drop_index`, `list_indexes`, `describe_index` | [Configuration](CONFIGURATION.md) |
-| Embeddings and search | `add_node_embedding(s)`, `knn_nodes`, `search_hybrid`, `search_hybrid_explain` | [Embeddings](../EMBEDDINGS.md), [Hybrid search](../HYBRID_SEARCH.md) |
+| Embeddings and search | `add_node_embedding(s)`, `knn_nodes`, `search_hybrid`, `search_hybrid_explain`, `resolve_anchors` | [Embeddings](../EMBEDDINGS.md), [Hybrid search](../HYBRID_SEARCH.md) |
 | Communities | `leiden`, `leiden_hierarchy`, `materialize_communities`, `community_members`, `upsert_community_report`, `stale_reports` | [GraphRAG](../GRAPHRAG.md) |
 | Schema | `get_schema`, `get_labels`, `get_edge_types`, `get_label_properties`, … | [Schema inspection](SCHEMA_INSPECTION.md) |
 | Whole-graph export | `export_graph`, `nopaldb.networkx.to_networkx` | [NetworkX](NETWORKX.md) |

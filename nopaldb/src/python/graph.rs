@@ -2391,6 +2391,116 @@ impl PyGraph {
         Ok(out.unbind())
     }
 
+    /// The entities a text names: a full-text search over the nodes of
+    /// `label`, then a cutoff decides how many candidates become anchors.
+    /// The rest of the candidates come back in "discarded" with the reason,
+    /// to revise the decision.
+    ///
+    /// cutoff:
+    ///   - "top" (default): the first `n` by BM25 (`n=2`).
+    ///   - "relative": those with BM25 >= `ratio` x the first one's.
+    ///   - "gap": stops at the first drop, when a candidate scores below
+    ///     `ratio` x the previous one.
+    ///
+    /// The cutoff works on the raw BM25 score, not on the fused score of
+    /// `search_hybrid`, which is rank-based and nearly flat. `n=2` was
+    /// fitted on questions that name one or two entities; "relative" and
+    /// "gap" give fewer, cleaner anchors, not better ones.
+    ///
+    /// `max_anchors` caps the anchors after the cutoff (default 5); `pool`
+    /// is how many candidates are fetched and judged (default 10, raised to
+    /// `max_anchors`). `candidates` restricts the universe to those ids.
+    ///
+    /// Returns {"anchors": [...], "discarded": [...], "cutoff": {...},
+    /// "text_index": str}. Each anchor is {node_id, text_score, rank}; each
+    /// discarded one adds "reason": "below_cutoff" | "over_max_anchors".
+    /// A text with no words gives empty lists. Raises if the label has no
+    /// full-text index (or several, without `text_index`).
+    ///
+    /// Example:
+    ///     >>> r = graph.resolve_anchors("who founded the river port?", "Entity")
+    ///     >>> [a["node_id"] for a in r["anchors"]]
+    #[cfg(feature = "hybrid")]
+    #[pyo3(signature = (text, label, cutoff="top", n=2, ratio=None, max_anchors=5, pool=10, text_index=None, candidates=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_anchors(
+        &self,
+        py: Python<'_>,
+        text: String,
+        label: String,
+        cutoff: &str,
+        n: usize,
+        ratio: Option<f32>,
+        max_anchors: usize,
+        pool: usize,
+        text_index: Option<String>,
+        candidates: Option<Vec<String>>,
+    ) -> PyResult<Py<PyDict>> {
+        let value_error = |m: String| PyErr::new::<pyo3::exceptions::PyValueError, _>(m);
+        let need_ratio = || ratio.ok_or_else(|| value_error(format!("cutoff={cutoff:?} needs `ratio`")));
+        let rule = match cutoff {
+            "top" => crate::AnchorCutoff::Top(n),
+            "relative" => crate::AnchorCutoff::RelativeToTop(need_ratio()?),
+            "gap" => crate::AnchorCutoff::Gap(need_ratio()?),
+            other => return Err(value_error(format!("cutoff must be \"top\", \"relative\" or \"gap\", got {other:?}"))),
+        };
+        let graph = self.graph()?;
+        let mut q = crate::AnchorQuery::new(text, label);
+        q.cutoff = rule;
+        q.max_anchors = max_anchors;
+        q.pool = pool;
+        q.text_index = text_index;
+        if let Some(list) = candidates {
+            q.candidates = list.iter().map(|s| parse_uuid(s, "candidates")).collect::<PyResult<crate::CandidateSet>>()?;
+        }
+        let r = to_py_result(crate::python::runtime::block_on(py, async move { graph.resolve_anchors(q).await }))?;
+
+        let anchor = |a: &crate::Anchor| -> PyResult<Bound<'_, PyDict>> {
+            let d = PyDict::new(py);
+            d.set_item("node_id", a.node_id.to_string())?;
+            d.set_item("text_score", a.text_score)?;
+            d.set_item("rank", a.rank)?;
+            Ok(d)
+        };
+        let anchors = PyList::empty(py);
+        for a in &r.anchors {
+            anchors.append(anchor(a)?)?;
+        }
+        let discarded = PyList::empty(py);
+        for (a, why) in &r.discarded {
+            let d = anchor(a)?;
+            d.set_item(
+                "reason",
+                match why {
+                    crate::DiscardReason::OverMaxAnchors => "over_max_anchors",
+                    _ => "below_cutoff",
+                },
+            )?;
+            discarded.append(d)?;
+        }
+        let cut = PyDict::new(py);
+        match r.cutoff {
+            crate::AnchorCutoff::Top(n) => {
+                cut.set_item("rule", "top")?;
+                cut.set_item("n", n)?;
+            }
+            crate::AnchorCutoff::RelativeToTop(x) => {
+                cut.set_item("rule", "relative")?;
+                cut.set_item("ratio", x)?;
+            }
+            crate::AnchorCutoff::Gap(x) => {
+                cut.set_item("rule", "gap")?;
+                cut.set_item("ratio", x)?;
+            }
+        }
+        let out = PyDict::new(py);
+        out.set_item("anchors", anchors)?;
+        out.set_item("discarded", discarded)?;
+        out.set_item("cutoff", cut)?;
+        out.set_item("text_index", r.text_index)?;
+        Ok(out.unbind())
+    }
+
     /// Delete the node identified by a business key `(label, key, value)` — the
     /// counterpart of `upsert` for incremental reconciliation.
     ///

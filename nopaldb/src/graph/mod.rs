@@ -12,6 +12,8 @@ pub mod communities;
 // necesita full-text sigue con su propio `cfg(feature = "hybrid")`.
 #[cfg(feature = "embeddings-index")]
 pub mod hybrid;
+#[cfg(feature = "hybrid")]
+pub mod anchors;
 pub mod candidate_set;
 pub(crate) mod universe;
 pub(crate) mod applier;
@@ -29,6 +31,8 @@ pub use hybrid::{
     BranchReport, CandidateSetReport, CandidateSource, ExplainedHit, HybridExplain, HybridFilter, HybridHit,
     HybridQuery, TextPath, VectorPath,
 };
+#[cfg(feature = "hybrid")]
+pub use anchors::{Anchor, AnchorCutoff, AnchorQuery, AnchorReport, DiscardReason};
 
 use std::collections::{HashMap, BinaryHeap, VecDeque, HashSet};
 use std::cmp::Ordering;

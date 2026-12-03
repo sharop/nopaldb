@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`resolve_anchors` (#458): las entidades que nombra un texto, con un corte
+  explícito y reporte de lo descartado.** `Graph::resolve_anchors` en Rust y
+  `graph.resolve_anchors(text, label, ...)` en Python buscan en el índice
+  full-text de una etiqueta. Después, un corte sobre el BM25 decide cuántas
+  candidatas pasan a ser anclas: `Top(n)` (por defecto, `n = 2`),
+  `RelativeToTop(ratio)` o `Gap(ratio)`. Las demás candidatas vuelven en
+  `discarded`, con su razón (`BelowCutoff` u `OverMaxAnchors`). El corte
+  usa el BM25 y no el score RRF, que sale de los rangos y no dice qué tan
+  lejos queda la segunda candidata de la primera. Delega en
+  `search_hybrid_explain`, así que resuelve el índice, la etiqueta y
+  `candidates` igual que la búsqueda híbrida. Solo usa texto. Las anclas
+  sirven como semillas de `neighborhood`. La fila `anclas por texto` del
+  bench `retrieval_quality` pasa a usarla.
+
 ### Fixed
 - **Un agregado sin `group by` sobre un patrón de un salto ya agrupa por las
   propiedades proyectadas (#456).** `find c.nombre, count(a) from
