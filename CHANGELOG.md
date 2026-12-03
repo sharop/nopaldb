@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.11] - unreleased
+## [0.11.11] - 2026-12-03
 
 ### Added
 - **`resolve_anchors` (#458): las entidades que nombra un texto, con un corte
