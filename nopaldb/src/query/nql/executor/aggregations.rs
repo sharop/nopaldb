@@ -32,6 +32,8 @@ pub struct AlgoResults {
     pub community: Option<HashMap<NodeId, usize>>,
     /// Resultado de leiden() — caché separada de community() (Louvain).
     pub leiden: Option<HashMap<NodeId, usize>>,
+    /// constraint() y effective_size(): una pasada sirve a las dos.
+    pub structural_holes: Option<HashMap<NodeId, crate::algorithms::HoleScores>>,
 }
 
 #[cfg(not(feature = "algorithms"))]
@@ -96,6 +98,10 @@ pub fn lookup_algo_value(
         "leiden" => cache.leiden.as_ref()
             .and_then(|m| m.get(node_id))
             .map(|v| PropertyValue::Int(*v as i64))
+            .unwrap_or(PropertyValue::Null),
+        "constraint" | "effective_size" => cache.structural_holes.as_ref()
+            .and_then(|m| m.get(node_id))
+            .map(|s| PropertyValue::Float(hole_measure(&lower, s)))
             .unwrap_or(PropertyValue::Null),
         _ => PropertyValue::Null,
     }
@@ -173,7 +179,7 @@ fn is_aggregation_or_algorithm_expr(expr: &Expression) -> bool {
             if matches!(name.as_str(), "count" | "sum" | "avg" | "min" | "max") {
                 return true;
             }
-            if matches!(name.as_str(), "pagerank" | "betweenness" | "clustering" | "degree" | "community" | "community_fast" | "leiden" | "shortestPath") {
+            if matches!(name.as_str(), "pagerank" | "betweenness" | "clustering" | "degree" | "community" | "community_fast" | "leiden" | "constraint" | "effective_size" | "shortestPath") {
                 return true;
             }
             #[cfg(feature = "embeddings")]
@@ -259,6 +265,7 @@ fn is_per_node_algorithm(expr: &Expression) -> bool {
             if matches!(
                 name.to_lowercase().as_str(),
                 "pagerank" | "betweenness" | "clustering" | "degree" | "community" | "community_fast" | "leiden"
+                    | "constraint" | "effective_size"
             )
     )
 }
@@ -684,11 +691,19 @@ async fn evaluate_aggregation(
                     Ok((result_key, community_value(nodes, communities)))
                 }
                 #[cfg(feature = "algorithms")]
+                "constraint" | "effective_size" => {
+                    let scores = ctx.algo.structural_holes.as_ref().ok_or_else(|| {
+                        NopalError::QueryExecutionError(format!("{name} algorithm not precomputed"))
+                    })?;
+                    Ok((result_key, hole_value(name, nodes, scores)))
+                }
+                #[cfg(feature = "algorithms")]
                 "shortestPath" => {
                     execute_shortest_path(graph, args, &result_key).await
                 }
                 #[cfg(not(feature = "algorithms"))]
-                "pagerank" | "betweenness" | "clustering" | "degree" | "community" | "community_fast" | "leiden" | "shortestPath" => {
+                "pagerank" | "betweenness" | "clustering" | "degree" | "community" | "community_fast" | "leiden"
+                | "constraint" | "effective_size" | "shortestPath" => {
                     Err(NopalError::QueryExecutionError(
                         format!("{}() requires feature `algorithms` (enable `--features core` or `--features algorithms`)", name)
                     ))
@@ -790,6 +805,14 @@ async fn precompute_algorithms(
                 let config = leiden_config_of_query(query)?.unwrap_or_default();
                 results.leiden = Some(get_or_compute_leiden(graph, &config).await?);
             }
+            // Sobre el grafo entero (o el alcance de sus opciones), no sobre
+            // los nodos de la consulta: la medida de un nodo depende de
+            // todos sus contactos.
+            "constraint" | "effective_size" if results.structural_holes.is_none() => {
+                use crate::algorithms::StructuralHoles;
+                let config = structural_holes_config_of_query(query)?.unwrap_or_default();
+                results.structural_holes = Some(StructuralHoles::new(config).compute(graph).await?);
+            }
             _ => {}
         }
     }
@@ -803,7 +826,7 @@ fn collect_algorithm_names(expr: &Expression, out: &mut std::collections::HashSe
             let lower = name.to_lowercase();
             if matches!(lower.as_str(),
                 "pagerank" | "betweenness" | "clustering" | "degree"
-                | "community" | "community_fast" | "leiden")
+                | "community" | "community_fast" | "leiden" | "constraint" | "effective_size")
             {
                 out.insert(lower);
             }
@@ -841,6 +864,25 @@ fn average_algo_scores(nodes: &[Node], scores: &HashMap<NodeId, f64>) -> f64 {
 /// partición. Con `leiden(n, labels = …)` un nodo fuera del alcance no tiene
 /// comunidad (#190); antes el promedio vacío daba 0.0 y el nodo parecía estar
 /// en la comunidad 0.
+/// `constraint` o `effective_size` de unas medidas.
+#[cfg(feature = "algorithms")]
+fn hole_measure(name: &str, s: &crate::algorithms::HoleScores) -> f64 {
+    if name.eq_ignore_ascii_case("constraint") { s.constraint } else { s.effective_size }
+}
+
+/// Medida de huecos estructurales de un grupo: el promedio sobre los nodos
+/// que la tienen, o `null` si ninguno. Un nodo sin contactos no tiene valor;
+/// contarlo como 0 lo haría pasar por el nodo menos restringido.
+#[cfg(feature = "algorithms")]
+fn hole_value(name: &str, nodes: &[Node], scores: &HashMap<NodeId, crate::algorithms::HoleScores>) -> PropertyValue {
+    let values: Vec<f64> = nodes.iter().filter_map(|n| scores.get(&n.id)).map(|s| hole_measure(name, s)).collect();
+    if values.is_empty() {
+        PropertyValue::Null
+    } else {
+        PropertyValue::Float(values.iter().sum::<f64>() / values.len() as f64)
+    }
+}
+
 #[cfg(feature = "algorithms")]
 fn community_value(nodes: &[Node], scores: &HashMap<NodeId, usize>) -> PropertyValue {
     if nodes.iter().any(|n| scores.contains_key(&n.id)) {
@@ -955,6 +997,127 @@ pub(crate) fn leiden_config_from_args(args: &[Expression]) -> Result<crate::algo
                 return Err(bad(format!(
                     "unknown option `{other}`; valid options are labels, edge_types, weight, gamma"
                 )))
+            }
+        }
+    }
+    Ok(config)
+}
+
+/// Los argumentos de cada llamada a una función de `names` en la consulta:
+/// proyecciones, `where`, `having` y `order by`.
+#[cfg(feature = "algorithms")]
+fn calls_in_query<'q>(query: &'q Query, names: &[&str]) -> Vec<(&'q str, &'q [Expression])> {
+    fn walk<'e>(e: &'e Expression, names: &[&str], out: &mut Vec<(&'e str, &'e [Expression])>) {
+        match e {
+            Expression::FunctionCall { name, args } => {
+                if names.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+                    out.push((name.as_str(), args));
+                }
+                for a in args {
+                    walk(a, names, out);
+                }
+            }
+            Expression::BinaryOp { left, right, .. } => {
+                walk(left, names, out);
+                walk(right, names, out);
+            }
+            Expression::UnaryOp { expr, .. } => walk(expr, names, out),
+            _ => {}
+        }
+    }
+    let mut calls = Vec::new();
+    for p in &query.find.projections {
+        if let Projection::Expression { expr, .. } = p {
+            walk(expr, names, &mut calls);
+        }
+    }
+    if let Some(f) = &query.filter {
+        walk(&f.condition, names, &mut calls);
+    }
+    if let Some(h) = &query.having {
+        walk(&h.condition, names, &mut calls);
+    }
+    if let Some(o) = &query.order_by {
+        for item in &o.items {
+            walk(&item.expression, names, &mut calls);
+        }
+    }
+    calls
+}
+
+/// `StructuralHolesConfig` a partir de los argumentos de `constraint(n, …)`
+/// o `effective_size(n, …)`: `labels = ["…"]`, `edge_types = ["…"]` y
+/// `weight = "propiedad"`, como en `leiden`. La usa también el validador.
+#[cfg(feature = "algorithms")]
+pub(crate) fn structural_holes_config_from_args(
+    name: &str,
+    args: &[Expression],
+) -> Result<crate::algorithms::StructuralHolesConfig> {
+    use crate::error::NopalError;
+    let bad = |m: String| NopalError::SemanticError(format!("{name}: {m}"));
+    let strings = |opt: &str, v: &PropertyValue| -> Result<Vec<String>> {
+        match v {
+            PropertyValue::List(items) if !items.is_empty() => items
+                .iter()
+                .map(|i| match i {
+                    PropertyValue::String(s) if !s.is_empty() => Ok(s.clone()),
+                    _ => Err(bad(format!("option `{opt}` must be a non-empty list of non-empty strings"))),
+                })
+                .collect(),
+            _ => Err(bad(format!("option `{opt}` must be a non-empty list of non-empty strings"))),
+        }
+    };
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v.dedup();
+        v
+    };
+    let mut config = crate::algorithms::StructuralHolesConfig::default();
+    let positional = args.iter().filter(|a| !matches!(a, Expression::NamedArg { .. })).count();
+    if positional != 1 {
+        return Err(bad(format!(
+            "takes exactly one positional argument, the node variable (e.g. {name}(n)); got {positional}"
+        )));
+    }
+    for arg in args {
+        let Expression::NamedArg { name: opt, value } = arg else { continue };
+        let Expression::Literal(v) = value.as_ref() else {
+            return Err(bad(format!("option `{opt}` must be a literal")));
+        };
+        match opt.as_str() {
+            // Ordenadas: el orden en que se escribieron no cambia el alcance,
+            // ni hace distintas dos llamadas de la misma consulta.
+            "labels" => config.labels = Some(sorted(strings(opt, v)?)),
+            "edge_types" => config.edge_types = Some(sorted(strings(opt, v)?)),
+            "weight" => match v {
+                PropertyValue::String(s) if !s.is_empty() => config.weight_property = Some(s.clone()),
+                _ => return Err(bad("option `weight` must be a non-empty string (the edge property)".into())),
+            },
+            other => {
+                return Err(bad(format!("unknown option `{other}`; valid options are labels, edge_types, weight")));
+            }
+        }
+    }
+    Ok(config)
+}
+
+/// La configuración de `constraint(...)` y `effective_size(...)` en la
+/// consulta, o `None` si no las usa. Las dos comparten una pasada, así que
+/// todas sus llamadas deben llevar las mismas opciones.
+#[cfg(feature = "algorithms")]
+pub(crate) fn structural_holes_config_of_query(
+    query: &Query,
+) -> Result<Option<crate::algorithms::StructuralHolesConfig>> {
+    let mut config: Option<crate::algorithms::StructuralHolesConfig> = None;
+    for (name, args) in calls_in_query(query, &["constraint", "effective_size"]) {
+        let c = structural_holes_config_from_args(name, args)?;
+        match &config {
+            None => config = Some(c),
+            Some(prev) if *prev == c => {}
+            Some(_) => {
+                return Err(crate::error::NopalError::SemanticError(
+                    "constraint and effective_size: every call in one query must use the same options".into(),
+                ))
             }
         }
     }

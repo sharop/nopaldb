@@ -1,6 +1,6 @@
 # Graph Algorithms in NopalDB
 
-NopalDB includes 7 built-in graph algorithms, all callable from the NQL query
+NopalDB includes 8 built-in graph algorithms, all callable from the NQL query
 language (shortest path only returns the distance in NQL; the path itself
 needs the Rust API).
 
@@ -17,6 +17,7 @@ needs the Rust API).
 | **Shortest Path** | O(E·log V) | Path finding | `shortestPath("src-uuid", "dst-uuid")` (distance); `path(a, b)` / `shortestPath(a, b)` over variables (0.11.4) |
 | **Community (Louvain)** | O(E·log² V) | Community detection | `community(n)` |
 | **Community (Leiden)** | ~O(E · levels · iterations) | Well-connected communities, hierarchy | `leiden(n)` |
+| **Structural holes** | O(Σ d·min(d, d′)·log d) | Brokers between groups | `constraint(n)`, `effective_size(n)` |
 
 *k = iterations, d = avg degree, V = nodes, E = edges, iter = outer loop count*
 
@@ -541,6 +542,102 @@ limit 20
 
 ---
 
+## 🕳️ 8. Structural Holes (Burt)
+
+**Purpose**: Find the brokers. A *structural hole* is the absence of a tie
+between two contacts of the same node. A node next to many holes links groups
+that do not touch each other: it gets non-redundant information and controls
+what passes between them (Burt, 1992). Unlike betweenness, which looks at
+every shortest path of the graph, both measures look only at the node's ego
+network (its contacts and the ties among them).
+
+### Example (NQL)
+```sql
+// The notes that join otherwise separate topics
+find n.title, constraint(n, edge_types = ["MENTIONS"]) as c,
+     effective_size(n, edge_types = ["MENTIONS"]) as e
+from (n:Note)
+where e > 3
+order by c
+limit 10
+```
+
+### Example (Rust API)
+```rust
+use nopaldb::algorithms::{StructuralHoles, StructuralHolesConfig};
+
+let config = StructuralHolesConfig {
+    edge_types: Some(vec!["KNOWS".into()]),
+    weight_property: Some("weight".into()),
+    ..Default::default()
+};
+let scores = StructuralHoles::new(config).compute(&graph).await?;
+for (node, s) in &scores {
+    println!("{node}: constraint {:.3}, effective size {:.2}, efficiency {:.2}",
+             s.constraint, s.effective_size, s.efficiency);
+}
+```
+
+In Python: `graph.structural_holes(labels=None, edge_types=None, weight=None)`
+returns `{node_id: {"constraint", "effective_size", "efficiency"}}`.
+
+### Definitions
+
+$a(u,v) = w(u \to v) + w(v \to u)$ is the mutual weight of a pair, and $N(u)$
+the contacts of $u$ in either direction.
+
+- **Proportional tie strength:** $p_{uv} = a(u,v) / \sum_{k \in N(u)} a(u,k)$
+- **Constraint:** $c(u) = \sum_{v \in N(u)} \big(p_{uv} + \sum_{q \in N(u)} p_{uq}\,p_{qv}\big)^2$.
+  Low = many holes. It can exceed 1 in small dense networks, as Burt defined it.
+- **Effective size:** $e(u) = \sum_{v \in N(u)} \big(1 - \sum_{q \in N(u)} p_{uq}\,m_{vq}\big)$
+  with $m_{vq} = a(v,q) / \max_k a(v,k)$. Without weights or direction it is
+  $n - 2t/n$ (Borgatti 1997): $n$ contacts, $t$ ties among them.
+- **Efficiency** (Rust and Python): effective size over the number of contacts.
+
+The values are those of NetworkX (`nx.constraint`, `nx.effective_size`) on a
+`DiGraph` whose weights are the sums of the parallel edges. One exception: NetworkX 3.7
+returns NaN for a node whose edges are all incoming, because its isolation
+check looks at successors only; NopalDB gives the value its formula yields
+over the contacts in both directions, as NetworkX 3.6 did.
+
+### Worked values (undirected, unweighted)
+
+| Graph | Node | Constraint | Effective size |
+|---|---|---|---|
+| Star of 3 leaves | centre | 0.3333 | 3.0 |
+| Star of 3 leaves | leaf | 1.0000 | 1.0 |
+| Triangles a-b-c and d-e-f, p tied to c and d | p (the bridge) | 0.5000 | 2.0 |
+| same | c, d (the gates) | 0.6111 | 2.3333 |
+| same | a, b, e, f | 1.0069 | 1.0 |
+| Complete group of 4 | any | 0.9259 | 1.0 |
+
+### Semantics
+- **Direction:** contacts are predecessors and successors; a pair with
+  `a→b` and `b→a` weighs 2, and parallel edges add up. (Leiden counts a
+  connected pair once: it only needs to know whether a pair is tied.)
+- **Options:** `labels`, `edge_types`, `weight`, as in `leiden`. An edge
+  without the weight property weighs 1; a non-numeric, negative or
+  non-finite weight is an error that names the edge. Every call in one
+  query uses the same options: one pass serves both functions.
+- **Scope:** the whole graph (or the scope of the options), not the nodes the
+  query matched: the measure of a node depends on all its contacts. In a
+  one-hop pattern, `constraint(b)` is the value of `b` in the graph, not in
+  the matched pairs.
+- **No contacts:** `null`, not 0. Self-loops are ignored. Averages over a
+  group (`avg(constraint(n))`, `group by`) count only the nodes with a value.
+- **Cost:** for each tie, the common contacts are found by walking the
+  shorter of the two contact lists, so a hub with k leaves costs about k, not
+  k². Not cached: each query computes it. Measured on an Apple M-series
+  laptop, release build: 100,000 nodes and 400,000 edges, with 10 hubs of
+  20,000 random contacts each, take about 0.25 s for every node.
+
+### Best For
+- Second-brain vaults: the note that bridges two topics (a MOC candidate)
+- Social and economic networks: the broker between communities
+- Fraud: the account that is the only link between two groups
+
+---
+
 ## 🔄 Combining Algorithms
 
 You can combine multiple algorithms in a single query:
@@ -654,6 +751,7 @@ python examples/test_all_algorithms.py
 - **Betweenness**: Brandes, U. "A Faster Algorithm for Betweenness Centrality" (2001)
 - **Clustering**: Watts, D.J., Strogatz, S.H. "Collective dynamics of 'small-world' networks" (1998)
 - **Louvain**: Blondel, V.D., et al. "Fast unfolding of communities in large networks" (2008)
+- **Structural holes**: Burt, R.S. *Structural Holes: The Social Structure of Competition* (1992), Harvard University Press; Burt, R.S. "Structural Holes and Good Ideas" (2004), *American Journal of Sociology* 110(2), 349–399, https://doi.org/10.1086/421787; Borgatti, S.P. "Structural Holes: Unpacking Burt's Redundancy Measures" (1997), *Connections* 20(1), 35–38; Everett, M.G. & Borgatti, S.P. "Unpacking Burt's Constraint Measure" (2020), https://uknowledge.uky.edu/management_facpub/4; NetworkX, *Structural holes*, https://networkx.org/documentation/latest/reference/algorithms/structuralholes.html
 - **Leiden**: Traag, V.A., Waltman, L. & van Eck, N.J. "From Louvain to Leiden: guaranteeing well-connected communities" (2019). Scientific Reports, 9, 5233. https://doi.org/10.1038/s41598-019-41695-z
 
 ### Implementation Notes

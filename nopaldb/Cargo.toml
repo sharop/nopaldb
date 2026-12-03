@@ -323,6 +323,10 @@ name = "leiden_options_test"
 required-features = ["algorithms"]
 
 [[test]]
+name = "structural_holes_test"
+required-features = ["algorithms"]
+
+[[test]]
 name = "neighborhood_ppr_test"
 
 [[test]]

@@ -150,7 +150,7 @@ pub(crate) const AGGREGATIONS: &[&str] = &["count", "sum", "avg", "min", "max", 
 
 /// Algorithms that give one value per node.
 pub(crate) const PER_NODE_ALGORITHMS: &[&str] =
-    &["pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden"];
+    &["pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden", "constraint", "effective_size"];
 
 fn call_name(expr: &Expression) -> Option<&str> {
     match expr {
@@ -620,6 +620,8 @@ impl SemanticValidator {
         self.validate_score_usage(query)?;
         #[cfg(feature = "algorithms")]
         crate::query::nql::executor::aggregations::leiden_config_of_query(query)?;
+        #[cfg(feature = "algorithms")]
+        crate::query::nql::executor::aggregations::structural_holes_config_of_query(query)?;
 
         for projection in &query.find.projections {
             if let Projection::Expression { expr, .. } = projection {
@@ -784,7 +786,7 @@ impl SemanticValidator {
             }
             Expression::NamedArg { name, .. } => {
                 return Err(NopalError::SemanticError(format!(
-                    "named argument `{name}` is only valid inside similar_to(...), hybrid(...) or leiden(...)"
+                    "named argument `{name}` is only valid inside similar_to(...), hybrid(...), leiden(...), constraint(...) or effective_size(...)"
                 )));
             }
             Expression::Literal(_) | Expression::Wildcard => {
@@ -969,6 +971,13 @@ impl SemanticValidator {
                     crate::query::nql::executor::aggregations::leiden_config_from_args(args)?;
                     return Ok(());
                 }
+                // constraint(n, labels = [...], edge_types = [...], weight = "w"),
+                // y lo mismo effective_size: las valida el código que las aplica.
+                if name.eq_ignore_ascii_case("constraint") || name.eq_ignore_ascii_case("effective_size") {
+                    #[cfg(feature = "algorithms")]
+                    crate::query::nql::executor::aggregations::structural_holes_config_from_args(name, args)?;
+                    return Ok(());
+                }
                 // Su forma y su lugar los valida `validate_in_community`.
                 if name.eq_ignore_ascii_case("in_community") {
                     return Ok(());
@@ -982,7 +991,7 @@ impl SemanticValidator {
                     args.iter().find(|a| matches!(a, Expression::NamedArg { .. }))
                 {
                     return Err(NopalError::SemanticError(format!(
-                        "named argument `{arg}` is not accepted by {name}(...): only similar_to(...), hybrid(...), leiden(...), path(...) and shortestPath(a, b, ...) take named options"
+                        "named argument `{arg}` is not accepted by {name}(...): only similar_to(...), hybrid(...), leiden(...), constraint(...), effective_size(...), path(...) and shortestPath(a, b, ...) take named options"
                     )));
                 }
                 for a in args {
@@ -1679,6 +1688,8 @@ fn is_algorithm_function(name: &str) -> bool {
             | "community"
             | "community_fast"
             | "leiden"
+            | "constraint"
+            | "effective_size"
             | "shortestpath"
     )
 }
@@ -1921,7 +1932,7 @@ mod tests {
         names.extend(UNVERSIONED_FUNCTIONS);
         names.extend(PATH_SEMANTIC_FILTERS);
         names.extend(["count", "sum", "avg", "min", "max", "embedding_similarity", "knn_nodes"]);
-        names.extend(["pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden", "shortestpath"]);
+        names.extend(["pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden", "constraint", "effective_size", "shortestpath"]);
         names.extend(["path_sum", "path_min", "path_max", "path_avg", "path_eval"]);
         names.extend(["instanceof", "subclassof", "all"]);
         for n in names {
@@ -1930,7 +1941,7 @@ mod tests {
         assert!(["count", "sum", "avg", "min", "max"].iter().all(|n| is_aggregation_function(n)));
         assert!(["path_sum", "path_min", "path_max", "path_avg"].iter().all(|n| is_path_reducer_fn(n)));
         #[cfg(feature = "algorithms")]
-        assert!(["pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden", "shortestPath"]
+        assert!(["pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden", "constraint", "effective_size", "shortestPath"]
             .iter()
             .all(|n| is_algorithm_function(n)));
     }
