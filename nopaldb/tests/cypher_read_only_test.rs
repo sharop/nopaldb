@@ -80,6 +80,20 @@ async fn canonical_queries_translate_and_run() -> Result<()> {
             &["a.zona", "n"],
             &["norte|2", "sur|1"],
         ),
+        // También con la llave al otro lado de un salto. Hasta 0.11.10 daba
+        // una sola fila: la zona del primer match junto al total.
+        (
+            "MATCH (a:Animal)-[:JUEGA_CON]->(b) RETURN b.zona, count(*) AS n ORDER BY b.zona",
+            "find b.zona, count(*) as n from (a:Animal)-[:JUEGA_CON]->(b) order by b.zona",
+            &["b.zona", "n"],
+            &["norte|1", "sur|1"],
+        ),
+        (
+            "MATCH (c:Cuidador)-[:CUIDA]->(a) RETURN a.zona, count(a) AS n ORDER BY a.zona",
+            "find a.zona, count(a) as n from (c:Cuidador)-[:CUIDA]->(a) order by a.zona",
+            &["a.zona", "n"],
+            &["norte|1", "sur|1"],
+        ),
         (
             "MATCH (a:Animal {nombre: 'michi'})-[:JUEGA_CON*1..2]->(b) RETURN b.nombre",
             "find b.nombre from (a:Animal {nombre: \"michi\"})-[:JUEGA_CON]->{1,2}(b)",

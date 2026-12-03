@@ -162,6 +162,7 @@ The columns come from `find`, the same whatever path runs the query (index or sc
 - A literal is a constant column: `find n.name, 1 as one`.
 - Two columns with one name are an error: `find n.a as x, n.b as x`.
 - With `group by`, every column is a group key or an aggregate: `find n.age, count(*) … group by n.city` is an error, and so is a per-node algorithm (`pagerank(n)`): write `avg(pagerank(n))`. `*` and `all(p)` cannot be used with `group by`.
+- Without `group by`, the properties next to an aggregate are the group keys: `find c.name, count(a) from (a:Author)-[:LIVES_IN]->(c:City)` gives one row per city, by every path. `having` still needs an explicit `group by`. Until 0.11.10 a pattern of one hop put every match in one group and gave one row, with the key of the first match.
 - `order by count(*)` sorts by the column `count(*)` of `find`. An aggregate or algorithm in `order by` that is not in `find` is an error.
 
 Until 0.10.3 the names, the order and the columns of `*` depended on the path: `count(*)` was the column `count`, `group by` put the group keys first, a repeated alias or a column outside `group by` was lost without an error, and `order by count(*)` did nothing.

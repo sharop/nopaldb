@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Un agregado sin `group by` sobre un patrón de un salto ya agrupa por las
+  propiedades proyectadas (#456).** `find c.nombre, count(a) from
+  (a:Autor)-[:VIVE_EN]->(c:Ciudad)` devolvía una sola fila, la clave del
+  primer match junto al total, sin error. Los caminos de un nodo y de varios
+  patrones ya agrupaban; ahora los tres dan lo mismo que con `group by`
+  explícito. Cypher lo heredaba (`RETURN c.nombre, count(*)` traduce a esa
+  forma) y queda corregido con él.
+
 ## [0.11.10] - 2026-12-01
 
 ### Fixed

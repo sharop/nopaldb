@@ -4555,9 +4555,28 @@ impl<'a> Executor<'a> {
             })
             .collect();
 
+        // Sin `group by`, las propiedades proyectadas junto a un agregado son
+        // las llaves (agrupamiento implícito), como en el camino de un nodo
+        // (`execute_aggregations`) y en el lineal (`aggregate_bindings`).
+        // Hasta 0.11.10 este camino ponía todo en un grupo y devolvía una
+        // fila con los valores del primer match.
+        let implicit_group_by = match &query.group_by {
+            Some(_) => None,
+            None => {
+                let keys: Vec<Expression> = query.find.projections.iter()
+                    .filter_map(|p| match p {
+                        Projection::Expression { expr: e @ Expression::Property { .. }, .. } => Some(e.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (!keys.is_empty()).then_some(GroupByClause { expressions: keys })
+            }
+        };
+        let group_by = query.group_by.as_ref().or(implicit_group_by.as_ref());
+
         // Grupos en orden de aparición (`group_ops`, #364). Hasta 0.10.10 un
         // `HashMap`: el orden de los grupos no estaba definido.
-        let grouped: Vec<(Vec<PropertyValue>, Vec<&operators::PatternMatch>)> = match &query.group_by {
+        let grouped: Vec<(Vec<PropertyValue>, Vec<&operators::PatternMatch>)> = match group_by {
             Some(group_by) => group_ops::group_rows(matches.iter().collect(), &group_by.expressions, &mut |m, e| {
                 self.evaluate_pattern_expression(m, e, source_var, target_var)
             })?,
@@ -4578,7 +4597,7 @@ impl<'a> Executor<'a> {
                     source_var,
                     target_var,
                     edge_var,
-                    query.group_by.as_ref(),
+                    group_by,
                     &group_key_values,
                     algo_cache,
                 )? {
