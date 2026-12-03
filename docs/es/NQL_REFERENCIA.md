@@ -165,6 +165,7 @@ Las columnas salen del `find`, iguales sea cual sea la ruta que ejecuta la consu
 - Un literal es una columna constante: `find n.nombre, 1 as uno`.
 - Dos columnas con el mismo nombre son un error: `find n.a as x, n.b as x`.
 - Con `group by`, cada columna es una clave del grupo o un agregado: `find n.edad, count(*) … group by n.ciudad` es un error, y también un algoritmo por nodo (`pagerank(n)`): escribe `avg(pagerank(n))`. `*` y `all(p)` no se pueden usar con `group by`.
+- Sin `group by`, las propiedades junto a un agregado son las claves del grupo: `find c.nombre, count(a) from (a:Autor)-[:VIVE_EN]->(c:Ciudad)` da una fila por ciudad, por cualquier camino. `having` sigue pidiendo un `group by` explícito. Hasta 0.11.10 un patrón de un salto juntaba todo en un grupo y daba una fila, con la clave del primer match.
 - `order by count(*)` ordena por la columna `count(*)` del `find`. Un agregado o algoritmo en `order by` que no está en el `find` es un error.
 
 Hasta 0.10.3 los nombres, el orden y las columnas de `*` dependían de la ruta: `count(*)` era la columna `count`, `group by` ponía primero las claves del grupo, un alias repetido o una columna fuera del `group by` se perdían sin error, y `order by count(*)` no hacía nada.

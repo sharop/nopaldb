@@ -155,3 +155,143 @@ async fn a_missing_key_is_a_null_group_by_every_path() {
         assert!(rows.contains(&vec![PropertyValue::Null, PropertyValue::Int(missing)]), "{path}: {rows:?}");
     }
 }
+
+#[tokio::test]
+async fn properties_next_to_an_aggregate_group_without_group_by_by_every_path() {
+    let g = kitchen().await;
+    for (path, from) in PATHS {
+        let explicit = values(&g, &format!("find r.region, count(*), sum(r.porciones) from {from} group by r.region")).await;
+        let implicit = values(&g, &format!("find r.region, count(*), sum(r.porciones) from {from}")).await;
+        assert_eq!(implicit, explicit, "{path}");
+        assert_eq!(implicit.len(), 5, "{path}: one row per region");
+    }
+}
+
+// Implicit grouping with the key on either side of a hop. Until 0.11.10 the
+// one-hop path without `group by` put every match in one group and returned
+// one row: the key of the first match next to the total.
+//
+// Fictional domain: authors of an invented country and the cities they live
+// in. Some authors live nowhere; some cities have no authors.
+
+use proptest::prelude::*;
+use std::collections::BTreeMap;
+
+const CITIES: [&str; 6] = ["Aurel", "Bresca", "Coyal", "Dunas", "Esmer", "Fresno"];
+const GENRES: [&str; 3] = ["novela", "poesía", "ensayo"];
+
+/// One author per entry: (city it lives in, if any; genre; year).
+async fn authors(people: &[(Option<usize>, usize, i64)]) -> Graph {
+    let g = Graph::in_memory().await.unwrap();
+    let mut cities = Vec::new();
+    for c in CITIES {
+        cities.push(g.add_node(Node::new("Ciudad").with_property("nombre", s(c))).await.unwrap());
+    }
+    for (i, (city, genre, year)) in people.iter().enumerate() {
+        let a = g
+            .add_node(
+                Node::new("Autor")
+                    .with_property("nombre", s(&format!("autor{i}")))
+                    .with_property("genero", s(GENRES[*genre]))
+                    .with_property("anio", PropertyValue::Int(*year)),
+            )
+            .await
+            .unwrap();
+        if let Some(c) = city {
+            g.add_edge(Edge::new(a, cities[*c], "VIVE_EN")).await.unwrap();
+        }
+    }
+    g
+}
+
+/// The rows as `key|n|max` strings, sorted, for comparing as sets.
+async fn keyed(g: &Graph, q: &str) -> Vec<String> {
+    let mut out: Vec<String> = values(g, q)
+        .await
+        .into_iter()
+        .map(|row| {
+            row.iter()
+                .map(|v| match v {
+                    PropertyValue::String(t) => t.clone(),
+                    PropertyValue::Int(i) => i.to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// What each grouping must give, counted in Rust over the same data.
+fn expected(people: &[(Option<usize>, usize, i64)], by_city: bool, min_count: i64) -> Vec<String> {
+    let mut groups: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    for (city, genre, year) in people {
+        let Some(c) = city else { continue };
+        let key = if by_city { CITIES[*c] } else { GENRES[*genre] };
+        let e = groups.entry(key).or_insert((0, i64::MIN));
+        e.0 += 1;
+        e.1 = e.1.max(*year);
+    }
+    let mut out: Vec<String> = groups
+        .into_iter()
+        .filter(|(_, (n, _))| *n >= min_count)
+        .map(|(k, (n, max))| format!("{k}|{n}|{max}"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The `from` of each path; every one gives one row per author with a city.
+const HOP_PATHS: [(&str, &str); 3] = [
+    ("one hop", "(a:Autor)-[:VIVE_EN]->(c:Ciudad)"),
+    ("one hop, reversed", "(c:Ciudad)<-[:VIVE_EN]-(a:Autor)"),
+    ("several patterns", "(a:Autor), (a)-[:VIVE_EN]->(c:Ciudad)"),
+];
+
+async fn check_grouping(people: &[(Option<usize>, usize, i64)]) {
+    let g = authors(people).await;
+    for (path, from) in HOP_PATHS {
+        for (key, by_city) in [("c.nombre", true), ("a.genero", false)] {
+            let want = expected(people, by_city, 1);
+            let implicit = keyed(&g, &format!("find {key}, count(a), max(a.anio) from {from}")).await;
+            let explicit = keyed(&g, &format!("find {key}, count(a), max(a.anio) from {from} group by {key}")).await;
+            assert_eq!(implicit, want, "{path}, {key}, implicit");
+            assert_eq!(explicit, want, "{path}, {key}, explicit");
+            let having = keyed(&g, &format!("find {key}, count(a), max(a.anio) from {from} group by {key} having count(a) >= 2")).await;
+            assert_eq!(having, expected(people, by_city, 2), "{path}, {key}, having");
+        }
+    }
+}
+
+#[tokio::test]
+async fn implicit_grouping_keys_on_either_side_of_a_hop() {
+    // Aurel 3, Bresca 2, Coyal 1, Dunas and Esmer none; one author with no city.
+    let people = [
+        (Some(0), 0, 1990),
+        (Some(0), 1, 2001),
+        (Some(1), 0, 1985),
+        (Some(0), 2, 1979),
+        (None, 1, 2010),
+        (Some(1), 2, 1999),
+        (Some(2), 0, 2005),
+    ];
+    check_grouping(&people).await;
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 32, ..ProptestConfig::default() })]
+
+    /// ∀ data: grouping without `group by` gives what the explicit
+    /// `group by` gives, and both give the groups counted by hand.
+    #[test]
+    fn implicit_grouping_matches_the_explicit_one_and_a_count_by_hand(
+        people in proptest::collection::vec(
+            (proptest::option::weighted(0.85, 0usize..CITIES.len()), 0usize..GENRES.len(), 1950i64..2020),
+            0..60,
+        ),
+    ) {
+        tokio::runtime::Runtime::new().unwrap().block_on(check_grouping(&people));
+    }
+}
