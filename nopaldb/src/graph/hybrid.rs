@@ -1247,7 +1247,7 @@ impl Graph {
     /// label that had no index it took another label's, whose hits the label
     /// filter then dropped — an empty text branch with no error either way.
     #[cfg(feature = "hybrid")]
-    async fn resolve_fulltext_index(&self, given: Option<&str>, label: Option<&str>) -> Result<String> {
+    pub(crate) async fn resolve_fulltext_index(&self, given: Option<&str>, label: Option<&str>) -> Result<String> {
         if let Some(name) = given {
             return Ok(name.to_string());
         }

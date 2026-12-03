@@ -435,6 +435,64 @@ definitive answer as an uncertain one; the flag closes that gap.
 to the explaining version rather than duplicating it, so asking for the
 explanation cannot change the result.
 
+## Anchors from a text
+
+A retrieval over a knowledge graph often starts from the entities a
+question names and walks from them. `resolve_anchors` (0.11.11) finds those
+entities with a full-text search over the nodes of one label, then a
+**cutoff** decides how many candidates become anchors. The candidates it
+leaves out come back in `discarded`, each with the reason, so the caller (or
+a model) can revise the decision.
+
+```python
+r = graph.resolve_anchors("Who directed the film the river port appears in?", "Entity")
+seeds = [a["node_id"] for a in r["anchors"]]
+context = graph.neighborhood(seeds, depth=2, direction="both")
+
+for d in r["discarded"]:
+    print(d["node_id"], d["text_score"], d["reason"])  # "below_cutoff" | "over_max_anchors"
+```
+
+```rust
+use nopaldb::{AnchorCutoff, AnchorQuery};
+
+let mut q = AnchorQuery::new("Who directed the film the river port appears in?", "Entity");
+q.cutoff = AnchorCutoff::RelativeToTop(0.8);
+let report = graph.resolve_anchors(q).await?;
+```
+
+| cutoff | keeps |
+|---|---|
+| `"top"`, `n` (`Top(n)`, default `n=2`) | the first `n` by BM25 |
+| `"relative"`, `ratio` (`RelativeToTop`) | those with BM25 ≥ `ratio` × the first one's |
+| `"gap"`, `ratio` (`Gap`) | candidates until the first drop below `ratio` × the previous one |
+
+- **Why BM25 and not the fused score.** The RRF score is a sum of reciprocal
+  ranks, nearly flat over the first ranks, so it cannot say how far the
+  second candidate is from the first. The cutoff works on the raw BM25 of
+  candidates of the *same* query. BM25 is not comparable across queries,
+  which is why no rule has an absolute threshold.
+- **Why `Top(2)` by default.** It was measured on a multi-hop question set
+  (2WikiMultiHopQA) whose questions name one or two entities. There, no
+  score rule beat it: BM25 scores the second right entity like a
+  near-homonym, so a relative cut gives fewer, cleaner anchors
+  (`RelativeToTop(0.8)`: 3.3 paragraphs at 0.83 precision against 3.9 at
+  0.66), not a better trade. With other text the right count is different;
+  that is what `discarded` is for.
+- `max_anchors` (default 5) caps the anchors **after** the cutoff;
+  candidates the cutoff kept beyond the cap are `over_max_anchors`.
+  `pool` (default 10, raised to `max_anchors`) is how many candidates are
+  fetched and judged. `discarded` covers that pool only, not the whole index.
+- The label's full-text index is resolved as in `search_hybrid` (or named
+  with `text_index`), and `candidates` restricts the universe the same way.
+  A label with no full-text index is an error, even for an empty text; a
+  text with no words gives an empty report.
+- It is text-only. Typos, aliases and coreference are out of scope: the
+  index's analyzer decides what matches.
+
+`resolve_anchors` delegates to `search_hybrid_explain`, so it searches
+exactly like the hybrid search.
+
 ## NQL `hybrid()`
 
 `hybrid(n, "text", "ref_name", "model")` in a WHERE clause filters the pattern to

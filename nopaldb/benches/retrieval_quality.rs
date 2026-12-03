@@ -101,14 +101,14 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use nopaldb::types::{Edge, Node, NodeId, PropertyValue};
-use nopaldb::{Direction, ExpandOptions, Graph, HybridFilter, HybridQuery, Rank};
+use nopaldb::{AnchorCutoff, AnchorQuery, Direction, ExpandOptions, Graph, HybridFilter, HybridQuery, Rank};
 
 const K: usize = 10;
 const MODEL: &str = "m";
 const DEPTH: usize = 3;
 const MAX_NODES: usize = 200;
 const MAX_EDGES_PER_NODE: usize = 64;
-/// Entities the full-text anchor resolver takes per question.
+/// Entities `resolve_anchors` takes per question (`AnchorCutoff::Top`).
 const ANCHOR_K: usize = 2;
 const TYPES: [&str; 4] = ["compositional", "comparison", "inference", "bridge_comparison"];
 
@@ -518,17 +518,16 @@ fn main() {
                 let seed_ids: Vec<NodeId> = h.iter().take(seeds).copied().collect();
                 let weights: HashMap<NodeId, f64> = hits.iter().take(seeds).map(|h| (h.node_id, h.score as f64)).collect();
                 let relations: HashSet<&str> = q.evidences.iter().map(|e| e.1.as_str()).collect();
-                let mut eq = HybridQuery::new();
-                eq.text = Some(q.text.clone());
-                eq.k = ANCHOR_K;
-                eq.filter = Some(HybridFilter { label: Some("Entity".into()), props: vec![] });
+                let mut aq = AnchorQuery::new(q.text.clone(), "Entity");
+                aq.cutoff = AnchorCutoff::Top(ANCHOR_K);
                 let anchors: Vec<NodeId> = c
                     .graph
-                    .search_hybrid(eq)
+                    .resolve_anchors(aq)
                     .await
                     .unwrap_or_else(|e| panic!("{:?}: {e}", q.text))
+                    .anchors
                     .iter()
-                    .map(|h| h.node_id)
+                    .map(|a| a.node_id)
                     .collect();
                 anchors_found += anchors.len();
                 anchors_gold += anchors.iter().filter(|id| c.chunk_of_entity.get(id).is_some_and(|ch| gold.contains(ch))).count();

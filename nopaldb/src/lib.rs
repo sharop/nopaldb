@@ -134,6 +134,8 @@ pub use graph::{
     BranchReport, CandidateSetReport, CandidateSource, ExplainedHit, HybridExplain, HybridFilter, HybridHit,
     HybridQuery, TextPath, VectorPath,
 };
+#[cfg(feature = "hybrid")]
+pub use graph::{Anchor, AnchorCutoff, AnchorQuery, AnchorReport, DiscardReason};
 pub use traversal::{TraversalResult, TraversalConfig, NodeFilter};
 pub use query::{TraverseBuilder, SackBuilder, SackBlock, SackResult, SackItem, CycleMode, Truncation};
 pub use transaction::Transaction;

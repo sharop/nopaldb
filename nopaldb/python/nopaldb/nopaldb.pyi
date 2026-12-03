@@ -54,6 +54,22 @@ class PathResult(TypedDict):
     edges: list[EdgeDict]
     length: int
 
+# `Graph.resolve_anchors`: a candidate entity, by BM25 among the candidates.
+class Anchor(TypedDict):
+    node_id: str
+    text_score: float
+    rank: int
+
+class DiscardedAnchor(Anchor):
+    reason: Literal["below_cutoff", "over_max_anchors"]
+
+class AnchorReport(TypedDict):
+    anchors: list[Anchor]
+    discarded: list[DiscardedAnchor]
+    # {"rule": "top", "n": 2} or {"rule": "relative" | "gap", "ratio": float}
+    cutoff: dict[str, Any]
+    text_index: str
+
 # A KNN hit with `hydrate=True`.
 class KnnHit(TypedDict):
     node_id: str
@@ -331,6 +347,18 @@ class Graph:
         rrf_k: float = 60.0,
         candidates: Optional[list[str]] = None,
     ) -> dict[str, Any]: ...
+    def resolve_anchors(
+        self,
+        text: str,
+        label: str,
+        cutoff: Literal["top", "relative", "gap"] = "top",
+        n: int = 2,
+        ratio: Optional[float] = None,
+        max_anchors: int = 5,
+        pool: int = 10,
+        text_index: Optional[str] = None,
+        candidates: Optional[list[str]] = None,
+    ) -> AnchorReport: ...
 
     # ── Schema & stats ──────────────────────────────────────────────
     # Both count storage keys without deserializing: exact, O(N), allocation-free.

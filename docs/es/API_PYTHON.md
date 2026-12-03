@@ -124,6 +124,27 @@ for name, label, prop, index_type in graph.list_indexes():
 graph.drop_index(index_name)
 ```
 
+## Anclas desde un texto
+
+`resolve_anchors` (0.11.11) busca en el índice full-text de una etiqueta las
+entidades que nombra un texto. Un corte sobre el BM25 decide cuántas
+candidatas pasan a ser anclas, y las demás vuelven en `discarded` con su
+razón (`"below_cutoff"` o `"over_max_anchors"`). Las anclas sirven como
+semillas de `neighborhood`.
+
+```python
+graph.create_index("Lugar", "nombre", "fulltext")
+r = graph.resolve_anchors("el puerto sobre el río Almendra", "Lugar")          # las 2 primeras (default)
+r = graph.resolve_anchors("Laguna Coyal", "Lugar", cutoff="relative", ratio=0.8)  # BM25 ≥ 0.8 × el primero
+r = graph.resolve_anchors("Laguna Coyal", "Lugar", cutoff="gap", ratio=0.8)       # corta en la primera caída
+vecindad = graph.neighborhood([a["node_id"] for a in r["anchors"]], depth=2, direction="both")
+```
+
+El corte usa el BM25 crudo y no el score fusionado de `search_hybrid`, que
+sale de los rangos y es casi plano. `n=2` se ajustó con preguntas que nombran
+una o dos entidades; `"relative"` y `"gap"` dan menos anclas y más limpias,
+no mejores. Detalle en [Hybrid search](../HYBRID_SEARCH.md#anchors-from-a-text).
+
 ## Stats y ciclo de vida
 
 ```python

@@ -593,12 +593,13 @@ NOPALDB_BENCH_DATA=~/nopaldb-212 NOPALDB_BENCH_MODEL=minilm \
 `NOPALDB_BENCH_EF` (`30,100`) change the run; the bench also prints a PPR row
 and the recall@10 of every type for each graph.
 
-Three more rows measure planning ideas, not shipped features:
+Three more rows measure retrieval from entities and a planning idea:
 
 - `plan oráculo` walks only `ABOUT` and the relations of the question's
-  evidences, from the same seeds.
+  evidences, from the same seeds. It is not a shipped feature.
 - `anclas por texto + BFS` starts from entities instead of paragraphs: the
-  two best matches of the question in a full-text index on `Entity.name`.
+  two entities `resolve_anchors` finds in a full-text index on `Entity.name`
+  (`Top(2)`, see [Hybrid search](HYBRID_SEARCH.md#anchors-from-a-text)).
 - `anclas por texto + plan oráculo` combines both.
 
 Every top 10 is filled with the hybrid, so for each row the bench also
