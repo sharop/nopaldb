@@ -176,7 +176,8 @@ wrong or incomplete data
   in through NopalDB, add it to your own `Cargo.toml`.
 - **Do not enable `hnsw-simd`.** It does not build outside x86 (a bug in
   `anndists`), and NopalDB's cosine distance has no SIMD path, so it speeds
-  nothing up.
+  nothing up. Since 0.11.11 it builds everywhere and is the same as
+  `embeddings-index`; it is removed in 0.12.
 - **`import_parquet`** (0.8.5) now imports every row in one transaction, and
   rejects a file with columns other than `id`, `label` and `property_count`,
   with nulls, with invalid or repeated ids, or with ids that already exist. Before, it kept only the first 1 024 rows and replaced existing
