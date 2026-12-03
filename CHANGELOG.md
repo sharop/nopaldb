@@ -24,7 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sirven como semillas de `neighborhood`. La fila `anclas por texto` del
   bench `retrieval_quality` pasa a usarla.
 
+### Deprecated
+- **La feature `hnsw-simd`** (#460) queda obsoleta y se retira en 0.12: ahora
+  equivale a `embeddings-index`. Activaba `anndists/simdeez_f`, que no
+  aceleraba nada, porque `DistCosine` (la única distancia que usa NopalDB)
+  no tiene camino SIMD. Quítala de tu `Cargo.toml`.
+
 ### Fixed
+- **`--features hnsw-simd` compila fuera de x86 (Apple Silicon, ARM)** (#460).
+  `anndists` 0.1.4 dejaba vacío el camino escalar de sus distancias con
+  `simdeez_f` fuera de x86. El requisito sube a `anndists = "0.1.5"`, que lo
+  corrige, así que los proyectos que dependen de NopalDB también lo reciben.
 - **Un agregado sin `group by` sobre un patrón de un salto ya agrupa por las
   propiedades proyectadas (#456).** `find c.nombre, count(a) from
   (a:Autor)-[:VIVE_EN]->(c:Ciudad)` devolvía una sola fila, la clave del

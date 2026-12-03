@@ -181,7 +181,8 @@ datos incorrectos o incompletos
   llegaba a través de NopalDB, agrégalo a tu propio `Cargo.toml`.
 - **No actives `hnsw-simd`.** No compila fuera de x86 (un bug de `anndists`),
   y la distancia coseno de NopalDB no tiene camino SIMD, así que no acelera
-  nada.
+  nada. Desde 0.11.11 compila en todas partes y equivale a
+  `embeddings-index`; se retira en 0.12.
 - **`import_parquet`** (0.8.5) importa ahora todas las filas en una
   transacción y rechaza un archivo con columnas distintas de `id`, `label` y
   `property_count`, con nulos, con ids inválidos o repetidos, o con ids que ya

@@ -134,7 +134,7 @@ cargo clippy -p nopaldb --features full -- -D warnings
 | `hypergraph` | none |
 | `embeddings` | none |
 | `embeddings-index` | `embeddings`; the dependencies of the internal `hnsw_rs` copy (`anndists`, `rayon`, `parking_lot`, `mmap-rs`, …) |
-| `hnsw-simd` | `embeddings-index`, `anndists/simdeez_f`. **Not recommended:** it does not build outside x86, and `DistCosine` — the only distance NopalDB uses — has no SIMD path, so it gives no speedup |
+| `hnsw-simd` | `embeddings-index`. **Deprecated** (0.11.11), removed in 0.12: it is the same as `embeddings-index`. Until 0.11.10 it enabled `anndists/simdeez_f`, which gave no speedup (`DistCosine`, the only distance NopalDB uses, has no SIMD path) and did not build outside x86 |
 | `fulltext` | `tantivy` |
 | `hybrid` | `fulltext`, `embeddings-index` |
 | `full-isolation` | none |
