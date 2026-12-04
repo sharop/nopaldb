@@ -118,7 +118,10 @@ println!("   File size: {} bytes", metadata.len());
 **Qué lleva y qué no.** `export_parquet` escribe **metadatos**: una fila por
 nodo con `id`, `label` y `property_count`. No incluye propiedades, aristas,
 historia ni embeddings, así que no es un respaldo ni un intercambio completo
-del grafo; para eso ver [BACKUP_AND_READ_ONLY.md](../BACKUP_AND_READ_ONLY.md).
+del grafo. Para mover el grafo entero (propiedades tipadas y aristas) está el
+**paquete de grafo**, `export_package` / `import_package`
+([ARROW_EXPORT.md](../python/ARROW_EXPORT.md#paquete-de-grafo-export_package--import_package));
+para un respaldo, [BACKUP_AND_READ_ONLY.md](../BACKUP_AND_READ_ONLY.md).
 Para analítica con las propiedades, usa `to_arrow_with_label(Some("Person"))`.
 
 `import_parquet` lee ese formato y crea nodos sin propiedades

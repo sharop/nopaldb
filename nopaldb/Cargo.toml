@@ -53,6 +53,7 @@ log = "0.4"
 redb = { version = "4.1", optional = true }                                     # Embedded storage
 serde = { version = "1.0", features = ["derive"] }  # Data serialization
 serde_json = "1.0"                                  # Data serialization
+sha2 = { version = "0.10", optional = true }        # Hashes of the graph package files
 thiserror = "2.0"                # Error handling (highly recommended)
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 uuid = { version = "1.10", default-features = false, features = ["std", "v4", "v7", "serde"] }
@@ -116,7 +117,7 @@ storage-redb = ["dep:redb"]
 # Sin dependencias nuevas: los argumentos se parsean a mano.
 cli = ["storage-redb"]
 python = ["pyo3"]
-analytics = ["arrow", "parquet"]
+analytics = ["arrow", "parquet", "dep:sha2"]
 ml = ["analytics", "dep:bytemuck"]
 algorithms = []
 hypergraph = []

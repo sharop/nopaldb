@@ -84,6 +84,61 @@ de esquema, y `decode` no escribe en el grafo.
 
 ---
 
+## Paquete de grafo: `export_package` / `import_package`
+
+Las cuatro tablas de `graph-exchange` en disco, para mover un grafo entre
+bases o abrirlo con pandas, Polars o DuckDB tal cual:
+
+```
+aves.nopal/
+  manifest.json
+  nodes.parquet  edges.parquet  node_properties.parquet  edge_properties.parquet
+```
+
+`manifest.json` lleva `profile`, `profile_version`, `package_version` (1), la
+versión de nopaldb que lo escribió, `label` (el alcance o `null`) y, por tabla,
+`file`, `rows` y `sha256`.
+
+```python
+m = graph.export_package("aves.nopal")             # dict: el manifest
+r = otro.import_package("aves.nopal")              # dict: lo que escribió
+```
+
+En Rust: `graph.export_package(path, label)` y
+`graph.import_package(path, OnConflict::Error)` (`arrow_export::package`);
+`package::read_package(path)` valida y decodifica sin tocar ningún grafo.
+
+**Export.** Una lectura consistente, escrita en un directorio temporal junto al
+destino y renombrada al final: un export interrumpido nunca deja un paquete a
+medias con el nombre final. Si la ruta existe, es un error; nunca se
+sobrescribe.
+
+**Import, todo o nada.** Antes de escribir nada comprueba el manifest
+(perfil y versiones), el hash y el número de filas de cada archivo, todo lo
+que comprueba `decode` (ids repetidos, aristas con un extremo fuera del
+paquete, tipos) y los conflictos con el grafo. Luego escribe nodos (con su id
+y `kind`) y aristas en **una transacción**, por el camino normal: WAL,
+historia, índices e índices únicos. Si algo falla, una violación de índice
+único incluida, no se escribe nada. La transacción tiene en memoria todo lo
+importado.
+
+| `on_conflict` | un id que ya existe | para qué |
+|---|---|---|
+| `"error"` (por defecto) | error que lista los ids; no escribe nada | importar a un grafo vacío |
+| `"skip_identical"` | se salta si es idéntico (etiqueta, `kind`, extremos, tipo y propiedades); si difiere, error | reintentar sin duplicar |
+| `"new_ids"` | todo entra con ids nuevos; `node_ids` da la correspondencia | copiar un subgrafo dentro del mismo grafo |
+
+No hay modo que reemplace un nodo existente. El reporte trae `nodes` y `edges`
+escritos, `skipped_nodes`, `skipped_edges` y `node_ids`.
+
+No es un respaldo: no lleva historia MVCC, definiciones de índices, embeddings
+ni restricciones de esquema; para un respaldo, ver
+[BACKUP_AND_READ_ONLY.md](../BACKUP_AND_READ_ONLY.md). `export_parquet` /
+`import_parquet` siguen igual: un solo archivo con metadatos de nodos (`id`,
+`label`, `property_count`), sin propiedades ni aristas.
+
+---
+
 ## 🎯 Export Básico
 
 ### Grafo Completo

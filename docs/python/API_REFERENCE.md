@@ -276,6 +276,36 @@ people, knows = graph.to_arrow_complete("Person")
 
 ---
 
+##### `export_package(path, label: str = None) -> dict`
+
+Write the graph (or the subgraph induced by `label`) as a **graph package**:
+a directory with the four `graph-exchange` tables as Parquet files and a
+`manifest.json` (profile and package versions, label, row count and SHA-256
+of each file). It is written to a temporary directory and renamed at the end;
+an existing `path` is an error. Returns the manifest.
+
+##### `import_package(path, on_conflict: str = "error") -> dict`
+
+Import a package, all or nothing: the manifest, hashes, row counts and every
+table are checked before anything is written, then nodes (with their id and
+`kind`) and edges go in one transaction, through indexes and unique indexes
+like any write. `on_conflict` decides what happens to an id that already
+exists: `"error"` (nothing is written), `"skip_identical"` (skip it if
+identical, fail if it differs; a retry is a no-op) or `"new_ids"` (import a
+copy with fresh ids). Returns `nodes`, `edges`, `skipped_nodes`,
+`skipped_edges` and `node_ids` (package id → new id with `"new_ids"`).
+
+```python
+graph.export_package("aves.nopal")
+otro.import_package("aves.nopal")                       # into an empty graph
+otro.import_package("aves.nopal", on_conflict="skip_identical")   # retry: no-op
+```
+
+Not a backup: no MVCC history, index definitions, embeddings or schema
+constraints. See [ARROW_EXPORT.md](ARROW_EXPORT.md#paquete-de-grafo-export_package--import_package).
+
+---
+
 ##### `to_arrow_exchange(label: str = None) -> dict[str, bytes]`
 
 Export the graph in the typed, versioned `graph-exchange` profile (v1): the

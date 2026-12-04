@@ -14,6 +14,7 @@ use crate::types::{Node, Edge, PropertyValue};
 use crate::mvcc::VersionedNode;
 
 pub mod exchange;
+pub mod package;
 pub use exchange::GraphExchange;
 
 /// Convierte nodos a Arrow RecordBatch (columnar format)

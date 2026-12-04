@@ -158,3 +158,89 @@ pub fn export_exchange<'py>(
         "Arrow export requires 'analytics' feature. Rebuild with: maturin develop --features python,analytics"
     ))
 }
+
+/// `Graph.export_package`: see `arrow_export::package`. Returns the manifest.
+#[cfg(feature = "analytics")]
+pub fn export_package<'py>(
+    py: Python<'py>,
+    graph: &Arc<RustGraph>,
+    path: std::path::PathBuf,
+    label: Option<String>,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    use pyo3::types::PyDict;
+    let graph = Arc::clone(graph);
+    let manifest = to_py_result(crate::python::runtime::block_on(py, async move {
+        graph.export_package(&path, label.as_deref()).await
+    }))?;
+    let tables = PyDict::new(py);
+    for (name, t) in &manifest.tables {
+        let entry = PyDict::new(py);
+        entry.set_item("file", &t.file)?;
+        entry.set_item("rows", t.rows)?;
+        entry.set_item("sha256", &t.sha256)?;
+        tables.set_item(name, entry)?;
+    }
+    let dict = PyDict::new(py);
+    dict.set_item("profile", &manifest.profile)?;
+    dict.set_item("profile_version", &manifest.profile_version)?;
+    dict.set_item("package_version", manifest.package_version)?;
+    dict.set_item("nopaldb_version", &manifest.nopaldb_version)?;
+    dict.set_item("label", &manifest.label)?;
+    dict.set_item("tables", tables)?;
+    Ok(dict)
+}
+
+/// `Graph.import_package`: see `arrow_export::package`. Returns the report.
+#[cfg(feature = "analytics")]
+pub fn import_package<'py>(
+    py: Python<'py>,
+    graph: &Arc<RustGraph>,
+    path: std::path::PathBuf,
+    on_conflict: &str,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    use pyo3::types::PyDict;
+    let mode: crate::arrow_export::package::OnConflict = on_conflict
+        .parse()
+        .map_err(|e: crate::error::NopalError| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
+    let graph = Arc::clone(graph);
+    let report = to_py_result(crate::python::runtime::block_on(py, async move {
+        graph.import_package(&path, mode).await
+    }))?;
+    let ids = PyDict::new(py);
+    for (old, new) in &report.node_ids {
+        ids.set_item(old.to_string(), new.to_string())?;
+    }
+    let dict = PyDict::new(py);
+    dict.set_item("nodes", report.nodes)?;
+    dict.set_item("edges", report.edges)?;
+    dict.set_item("skipped_nodes", report.skipped_nodes)?;
+    dict.set_item("skipped_edges", report.skipped_edges)?;
+    dict.set_item("node_ids", ids)?;
+    Ok(dict)
+}
+
+/// Stub when analytics feature is disabled
+#[cfg(not(feature = "analytics"))]
+pub fn export_package<'py>(
+    _py: Python<'py>,
+    _graph: &Arc<RustGraph>,
+    _path: std::path::PathBuf,
+    _label: Option<String>,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
+        "Graph packages require 'analytics' feature. Rebuild with: maturin develop --features python,analytics"
+    ))
+}
+
+/// Stub when analytics feature is disabled
+#[cfg(not(feature = "analytics"))]
+pub fn import_package<'py>(
+    _py: Python<'py>,
+    _graph: &Arc<RustGraph>,
+    _path: std::path::PathBuf,
+    _on_conflict: &str,
+) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+    Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
+        "Graph packages require 'analytics' feature. Rebuild with: maturin develop --features python,analytics"
+    ))
+}
