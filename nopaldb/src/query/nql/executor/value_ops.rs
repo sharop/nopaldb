@@ -143,6 +143,17 @@ pub(crate) fn compare(left: &PropertyValue, op: &BinaryOperator, right: &Propert
         // that is not a list is `false` (the parser does not produce it).
         BinaryOperator::In => matches!(right, PropertyValue::List(xs) if xs.iter().any(|x| equal(left, x))),
         BinaryOperator::NotIn => !matches!(right, PropertyValue::List(xs) if xs.iter().any(|x| equal(left, x))),
+        // Subcadena: solo entre strings, distinguiendo mayúsculas.
+        BinaryOperator::Contains | BinaryOperator::StartsWith | BinaryOperator::EndsWith => {
+            match (left, right) {
+                (PropertyValue::String(s), PropertyValue::String(t)) => match op {
+                    BinaryOperator::Contains => s.contains(t.as_str()),
+                    BinaryOperator::StartsWith => s.starts_with(t.as_str()),
+                    _ => s.ends_with(t.as_str()),
+                },
+                _ => false,
+            }
+        }
         _ => false,
     }
 }

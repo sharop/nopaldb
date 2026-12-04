@@ -154,6 +154,7 @@ Especifica qué información recuperar de los patrones encontrados.
 - `find all(p)`: Devuelve `p.id`, `p.label` y cada propiedad de `p`.
 - `find p.nombre as nombre`: La columna es solo el alias (desde 0.10.3; hasta 0.10.2 la fila conservaba también `p.nombre`).
 - `find count(*)`: Cuenta cuántos resultados coinciden.
+- `find count(distinct a.ciudad)`: Cuenta los valores distintos, con la igualdad de `find distinct` (`3`, `3.0` y `"3"` son tres). `count(distinct a)` cuenta nodos distintos. `distinct` solo va dentro de `count`; `sum(distinct x)` es un error.
 
 ### Columnas del resultado
 
@@ -183,7 +184,14 @@ from (p:Cliente)
 Refina tu búsqueda con condiciones lógicas.
 
 ### Operadores
-- **Comparación**: `=`, `!=`, `<`, `>`, `<=`, `>=`, `in [..]`, `not in [..]`
+- **Comparación**: `=`, `!=` (también `<>`), `<`, `>`, `<=`, `>=`, `in [..]`, `not in [..]`
+- **Texto**: `contains`, `starts with`, `ends with`:
+  `where a.nombre contains "Pardo"`. Distinguen mayúsculas; con un valor que
+  no es string (un número, una propiedad ausente) la condición es falsa, no un
+  error. Leen cada candidato: un índice de igualdad no les sirve.
+- **Valores ausentes**: `x is null` se cumple si la propiedad falta o está
+  guardada como `null`; `x is not null`, si tiene valor. `x = null` no
+  encuentra nada, ni siquiera una propiedad ausente: escribe `is null`.
 - **Lógico**: `and`, `or`. `and` liga más que `or`: `a and b or c` es
   `(a and b) or c`. Los paréntesis agrupan: `a and (b or c)`.
 - **Negación**: `not <condición>` y `!`. `not` liga menos que la

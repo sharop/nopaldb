@@ -417,6 +417,9 @@ impl Translator<'_> {
                     BinaryOperator::Multiply => "*",
                     BinaryOperator::Divide => "/",
                     BinaryOperator::Remainder => "%",
+                    BinaryOperator::Contains => "contains",
+                    BinaryOperator::StartsWith => "starts with",
+                    BinaryOperator::EndsWith => "ends with",
                     BinaryOperator::In => {
                         let list = self.literal(right).filter(|l| l.starts_with('['));
                         let Some(list) = list else {
@@ -458,10 +461,13 @@ impl Translator<'_> {
         let [name] = f.name.parts.as_slice() else {
             return Err(self.unsupported("a namespaced function", e.span));
         };
-        if f.quantifier.is_some() {
-            return Err(self.unsupported("DISTINCT inside an aggregate", e.span));
-        }
         let name = name.kind.text.to_ascii_lowercase();
+        // `count(DISTINCT x)` sí: NQL lo tiene. En los demás agregados no.
+        let distinct = match f.quantifier.as_ref().map(|q| &q.kind) {
+            None => false,
+            Some(SetQuantifier::Distinct) if name == "count" => true,
+            Some(_) => return Err(self.unsupported("DISTINCT inside an aggregate other than count", e.span)),
+        };
         let var = |f: &open_cypher::ast::FunctionInvocation| match f.arguments.as_slice() {
             [a] => match &a.kind {
                 ExprKind::Variable(v) => Some(v.kind.text.clone()),
@@ -472,7 +478,8 @@ impl Translator<'_> {
         match name.as_str() {
             "count" | "sum" | "avg" | "min" | "max" => {
                 let args = match f.arguments.as_slice() {
-                    [a] if matches!(a.kind, ExprKind::Wildcard) => "*".to_string(),
+                    [a] if matches!(a.kind, ExprKind::Wildcard) && !distinct => "*".to_string(),
+                    [a] if distinct => format!("distinct {}", self.expr(a)?),
                     [a] => self.expr(a)?,
                     _ => return Err(self.unsupported("this aggregate call", e.span)),
                 };

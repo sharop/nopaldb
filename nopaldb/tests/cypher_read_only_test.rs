@@ -132,6 +132,25 @@ async fn canonical_queries_translate_and_run() -> Result<()> {
             &["a.nombre"],
             &["lola", "tom"],
         ),
+        // Subcadenas: distinguen mayúsculas, como en Cypher.
+        (
+            "MATCH (a:Animal) WHERE a.nombre CONTAINS 'o' AND NOT a.nombre STARTS WITH 'l' RETURN a.nombre",
+            "find a.nombre from (a:Animal) where (a.nombre contains \"o\") and !(a.nombre starts with \"l\")",
+            &["a.nombre"],
+            &["tom"],
+        ),
+        (
+            "MATCH (a:Animal) WHERE a.nombre ENDS WITH 'a' RETURN a.nombre",
+            "find a.nombre from (a:Animal) where a.nombre ends with \"a\"",
+            &["a.nombre"],
+            &["lola"],
+        ),
+        (
+            "MATCH (c:Cuidador)-[:CUIDA]->(a) RETURN c.nombre, count(DISTINCT a.zona) AS zonas",
+            "find c.nombre, count(distinct a.zona) as zonas from (c:Cuidador)-[:CUIDA]->(a)",
+            &["c.nombre", "zonas"],
+            &["ana|2"],
+        ),
         (
             "MATCH (a:Animal) RETURN min(a.edad) AS menor, max(a.edad) AS mayor, sum(a.edad) AS total",
             "find min(a.edad) as menor, max(a.edad) as mayor, sum(a.edad) as total from (a:Animal)",
@@ -234,9 +253,8 @@ fn unsupported_cypher_is_an_error() {
         ("UNWIND [1, 2] AS x RETURN x", "UNWIND"),
         ("MATCH (n) RETURN n.x UNION MATCH (m) RETURN m.x", "UNION"),
         ("MATCH (n) WHERE n.x = $p RETURN n.x", "parameter"),
-        ("MATCH (n) WHERE n.nombre STARTS WITH 'mi' RETURN n.x", "operator"),
         ("MATCH (n) WHERE n.nombre =~ 'mi.*' RETURN n.x", "operator"),
-        ("MATCH (n) RETURN count(DISTINCT n.x)", "DISTINCT inside an aggregate"),
+        ("MATCH (n) RETURN sum(DISTINCT n.x)", "DISTINCT inside an aggregate other than count"),
         ("MATCH (n) RETURN toUpper(n.x)", "the function `toupper`"),
         ("MATCH (n:Animal:Felino) RETURN n.x", "several labels"),
         ("MATCH (n {x: 1 + 1}) RETURN n.x", "non-literal value"),

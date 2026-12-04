@@ -4254,7 +4254,13 @@ impl<'a> Executor<'a> {
         right: PropertyValue,
     ) -> Result<PropertyValue> {
         match op {
-            BinaryOperator::Eq | BinaryOperator::NotEq | BinaryOperator::In | BinaryOperator::NotIn => {
+            BinaryOperator::Eq
+            | BinaryOperator::NotEq
+            | BinaryOperator::In
+            | BinaryOperator::NotIn
+            | BinaryOperator::Contains
+            | BinaryOperator::StartsWith
+            | BinaryOperator::EndsWith => {
                 Ok(PropertyValue::Bool(value_ops::compare(&left, op, &right)))
             }
             BinaryOperator::Gt | BinaryOperator::Lt | BinaryOperator::GtEq | BinaryOperator::LtEq => {
@@ -8589,7 +8595,10 @@ fn single_var_comparison(expr: &Expression) -> Option<String> {
                 | BinaryOperator::LtEq
                 | BinaryOperator::GtEq
                 | BinaryOperator::In
-                | BinaryOperator::NotIn,
+                | BinaryOperator::NotIn
+                | BinaryOperator::Contains
+                | BinaryOperator::StartsWith
+                | BinaryOperator::EndsWith,
             right,
         } => {
             match (left.as_ref(), right.as_ref()) {
@@ -8632,6 +8641,9 @@ fn describe_comparison(expr: &Expression) -> String {
                 BinaryOperator::GtEq => ">=",
                 BinaryOperator::In => "in",
                 BinaryOperator::NotIn => "not in",
+                BinaryOperator::Contains => "contains",
+                BinaryOperator::StartsWith => "starts with",
+                BinaryOperator::EndsWith => "ends with",
                 _ => "?",
             };
             format!("{} {symbol} {}", side(left), side(right))

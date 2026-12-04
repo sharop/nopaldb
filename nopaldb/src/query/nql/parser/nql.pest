@@ -378,14 +378,44 @@ and_kw = @{
 }
 
 comparison_expression = {
-    additive_expression ~ (comparison_op ~ additive_expression)?
+    additive_expression ~ ((comparison_op ~ additive_expression) | null_check)?
+}
+
+// `x is null` / `x is not null`: el parser los escribe como `!(x != null)` y
+// `x != null`, las formas que ya traduce Cypher. Una propiedad ausente es
+// null (`x = null` no la encuentra).
+null_check = { is_not_null_kw | is_null_kw }
+
+is_null_kw = @{
+    ^"is" ~ WHITESPACE+ ~ ^"null" ~ !identifier_char
+}
+
+is_not_null_kw = @{
+    ^"is" ~ WHITESPACE+ ~ ^"not" ~ WHITESPACE+ ~ ^"null" ~ !identifier_char
 }
 
 // `in` / `not in` (0.6.8): el RHS es una lista literal `[v1, v2]`. Atómicos
 // con `!identifier_char` para no comerse `index` ni `inbound`; `not_in_kw`
 // lleva el espacio explícito porque dentro de `@{}` no hay whitespace implícito.
+//
+// `contains` / `starts with` / `ends with`: subcadena de un string, con
+// mayúsculas y minúsculas distintas; con algo que no es string, falso.
+// `<>` es `!=` y va antes de `<`.
 comparison_op = {
-    "=" | "!=" | "<=" | ">=" | "<" | ">" | not_in_kw | in_kw
+    "<>" | "=" | "!=" | "<=" | ">=" | "<" | ">" | not_in_kw | in_kw
+    | contains_kw | starts_with_kw | ends_with_kw
+}
+
+contains_kw = @{
+    ^"contains" ~ !identifier_char
+}
+
+starts_with_kw = @{
+    ^"starts" ~ WHITESPACE+ ~ ^"with" ~ !identifier_char
+}
+
+ends_with_kw = @{
+    ^"ends" ~ WHITESPACE+ ~ ^"with" ~ !identifier_char
 }
 
 in_kw = @{
@@ -429,7 +459,15 @@ property_access = {
 }
 
 function_call = {
-    identifier ~ "(" ~ (function_arg ~ ("," ~ function_arg)*)? ~ ")"
+    identifier ~ "(" ~ (distinct_arg | (function_arg ~ ("," ~ function_arg)*))? ~ ")"
+}
+
+// `count(distinct x)`: el parser lo escribe `count(distinct(x))`; el
+// validador solo lo admite dentro de `count`.
+distinct_arg = { distinct_arg_kw ~ expression }
+
+distinct_arg_kw = @{
+    ^"distinct" ~ !identifier_char
 }
 
 // `named_arg` va PRIMERO: `expression` reduce a `property_access` (un
