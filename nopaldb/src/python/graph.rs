@@ -941,6 +941,31 @@ impl PyGraph {
         export_graph_to_arrow(py, &graph, label)
     }
 
+    /// Export the graph in the typed, versioned `graph-exchange` profile.
+    ///
+    /// Unlike `to_arrow_complete` (a wide analytical view), these tables can
+    /// be read back to the same graph: a missing property is not `null`,
+    /// every value keeps its type (lists and objects as tagged JSON), nodes
+    /// keep their `kind`, and the schema never depends on the data.
+    ///
+    /// Returns: dict with the Arrow IPC streams `nodes`, `edges`,
+    /// `node_properties` and `edge_properties` (`pyarrow.ipc.open_stream`).
+    /// With `label`, the subgraph induced by that label.
+    #[pyo3(signature = (label=None))]
+    fn to_arrow_exchange<'py>(
+        &self,
+        py: Python<'py>,
+        label: Option<&str>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let graph = self.graph()?;
+        let tables = crate::python::arrow::export_exchange(py, &graph, label)?;
+        let dict = PyDict::new(py);
+        for (name, bytes) in tables {
+            dict.set_item(name, bytes)?;
+        }
+        Ok(dict)
+    }
+
     /// Create a BulkLoader for high-throughput ingestion.
     ///
     /// The loader buffers up to `batch_size` nodes (and, separately, edges)

@@ -123,3 +123,38 @@ pub fn export_graph_to_arrow<'py>(
         "Arrow export requires 'analytics' feature. Rebuild with: maturin develop --features python,analytics"
     ))
 }
+
+/// Export the graph in the typed `graph-exchange` profile: four Arrow IPC
+/// streams (`nodes`, `edges`, `node_properties`, `edge_properties`), see
+/// `arrow_export::exchange`. Like the other exports, the work runs with the
+/// GIL released.
+#[cfg(feature = "analytics")]
+pub fn export_exchange<'py>(
+    py: Python<'py>,
+    graph: &Arc<RustGraph>,
+    label: Option<&str>,
+) -> PyResult<Vec<(&'static str, Bound<'py, PyBytes>)>> {
+    let graph = Arc::clone(graph);
+    let label = label.map(|s| s.to_string());
+    let tables = to_py_result(crate::python::runtime::block_on(py, async move {
+        let exchange = crate::arrow_export::exchange::export(&graph, label.as_deref()).await?;
+        exchange
+            .tables()
+            .into_iter()
+            .map(|(name, batch)| Ok((name, batch_to_ipc(batch)?)))
+            .collect::<crate::error::Result<Vec<_>>>()
+    }))?;
+    Ok(tables.into_iter().map(|(name, bytes)| (name, PyBytes::new(py, &bytes))).collect())
+}
+
+/// Stub when analytics feature is disabled
+#[cfg(not(feature = "analytics"))]
+pub fn export_exchange<'py>(
+    _py: Python<'py>,
+    _graph: &Arc<RustGraph>,
+    _label: Option<&str>,
+) -> PyResult<Vec<(&'static str, Bound<'py, PyBytes>)>> {
+    Err(PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(
+        "Arrow export requires 'analytics' feature. Rebuild with: maturin develop --features python,analytics"
+    ))
+}

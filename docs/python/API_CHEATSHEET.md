@@ -82,6 +82,7 @@ g = nopaldb.Graph.open("./data")
 | `get_schema() -> dict[str, Any]` | Labels, edge types and their properties. |
 | `to_arrow(label: str | None = None) -> bytes` | Nodes as an Arrow IPC stream; properties only with `label` ([ARROW_EXPORT.md](ARROW_EXPORT.md)). |
 | `to_arrow_complete(label: str | None = None) -> tuple[bytes, bytes]` | Nodes and edges with properties; with `label`, the induced subgraph. |
+| `to_arrow_exchange(label: str | None = None) -> dict[str, bytes]` | Typed, versioned `graph-exchange` tables (`nodes`, `edges`, `node_properties`, `edge_properties`) that read back to the same graph. |
 | `bulk_loader(batch_size: int) -> "BulkLoader"` | Batched loader for large ingestions. |
 | `storage_engine() -> str` | Which engine the open database uses. |
 

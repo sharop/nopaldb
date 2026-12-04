@@ -21,6 +21,67 @@ consistente: los escritores esperan mientras lee, así que una arista nunca
 aparece sin sus extremos. Una propiedad que se llama como una columna
 estructural (`id`, `label`, …) sale como `property.<nombre>`.
 
+Estos métodos son una **vista analítica**: cómoda para pandas, pero con
+pérdida. No distinguen una propiedad que falta de `None`, pasan a texto los
+tipos mezclados, las listas, los objetos y los bytes, no llevan el `kind` de los
+nodos y su esquema depende de los datos. Para mover el grafo y leerlo de vuelta
+igual está `to_arrow_exchange()`.
+
+---
+
+## Intercambio tipado: `graph-exchange`
+
+`graph.to_arrow_exchange(label=None)` (en Rust,
+`arrow_export::exchange::export`) devuelve el perfil `graph-exchange`, versión
+1: cuatro tablas de esquema fijo, en un dict de streams Arrow IPC. Con `label`,
+el subgrafo inducido, leído en un único estado consistente como
+`to_arrow_complete(label)`.
+
+| tabla | columnas | orden de filas |
+|---|---|---|
+| `nodes` | `id`, `label`, `kind` (Utf8) | por `id` |
+| `edges` | `id`, `source`, `target`, `edge_type` (Utf8) | por `id` |
+| `node_properties`, `edge_properties` | `owner_id`, `key`, `type` (Utf8); `bool` Boolean, `int` Int64, `float` Float64, `string` Utf8, `bytes` Binary, `nested` Utf8 | por (`owner_id`, `key`) |
+
+- **Falta frente a `None`:** una propiedad que falta no tiene fila; `None` es
+  una fila con `type = "null"` y todas las columnas de valor nulas.
+- **Una columna por tipo:** cada fila llena solo la columna que nombra su
+  `type` (`bool`, `int`, `float`, `string`, `bytes`); `list` y `object` llenan
+  `nested`. Una clave con tipos distintos en cada nodo no pierde nada, y los
+  `float` conservan NaN, ±inf y −0.
+- **Listas y objetos:** `nested` es JSON **etiquetado**, en el que cada valor
+  dice su tipo: `{"t":"int","v":3}`, `{"t":"float","v":"0.5"}` (el float como
+  texto, para que NaN e infinitos vuelvan exactos), `{"t":"bytes","v":[1,2]}`,
+  `{"t":"null"}`, `{"t":"list","v":[…]}`, `{"t":"object","v":[["clave",…],…]}`.
+  Un objeto es una lista de pares: conserva el orden de las claves y las
+  repetidas, que un objeto JSON plano reordenaría o juntaría.
+- **`kind`:** `Individual`, `Class`, `ObjectProperty`, `DataProperty`,
+  `Restriction` o `AnnotationProperty`.
+- **Versión:** cada tabla lleva `nopaldb.profile = graph-exchange` y
+  `nopaldb.profile_version = 1` en los metadatos del esquema. En Rust,
+  `exchange::decode` devuelve los nodos y aristas, y rechaza otra versión, ids
+  repetidos, aristas con un extremo que no está en `nodes` y filas cuyo `type`
+  no corresponde a la columna llena.
+  La carga por lotes de Rust (`Graph::add_edges_batch`) no comprueba que los
+  extremos existan; si un grafo tiene una arista a un nodo inexistente, la
+  exportación la incluye tal cual (no la descarta en silencio) y `decode` la
+  rechaza nombrándola.
+- **Orden:** las filas van por id; con ids UUID v7 es más o menos el orden de
+  creación. Sirve para mapear id ↔ índice de fila.
+
+```python
+import json
+import pyarrow as pa
+
+t = {name: pa.ipc.open_stream(b).read_all() for name, b in graph.to_arrow_exchange().items()}
+props = t["node_properties"].to_pandas()
+edad = props[props.key == "edad"][["owner_id", "int"]]      # una columna tipada
+anidados = props[props.nested.notna()].nested.map(json.loads)
+```
+
+No es un respaldo: no lleva historia MVCC, índices, embeddings ni restricciones
+de esquema, y `decode` no escribe en el grafo.
+
 ---
 
 ## 🎯 Export Básico

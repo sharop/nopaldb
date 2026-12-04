@@ -276,6 +276,24 @@ people, knows = graph.to_arrow_complete("Person")
 
 ---
 
+##### `to_arrow_exchange(label: str = None) -> dict[str, bytes]`
+
+Export the graph in the typed, versioned `graph-exchange` profile (v1): the
+tables `nodes`, `edges`, `node_properties` and `edge_properties`, each an Arrow
+IPC stream. Unlike `to_arrow_complete`, nothing is turned into text: a missing
+property has no row and `None` is a row of type `"null"`, every value keeps
+its type (bytes as Binary, lists and dicts as tagged JSON), nodes keep their
+`kind`, and the schema does not depend on the data. Same scope and
+consistent read as `to_arrow_complete`. Layout:
+[ARROW_EXPORT.md](ARROW_EXPORT.md#intercambio-tipado-graph-exchange).
+
+```python
+import pyarrow as pa
+tables = {name: pa.ipc.open_stream(b).read_all() for name, b in graph.to_arrow_exchange().items()}
+```
+
+---
+
 ### BulkLoader Class
 
 Created with `graph.bulk_loader(batch_size)`. Buffers nodes and edges and

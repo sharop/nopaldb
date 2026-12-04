@@ -46,6 +46,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Son las formas que más fallaban cuando un LLM escribía consultas para un
 grafo de prueba; sin ellas reformulaba tras un error de sintaxis.
 
+- **Arrow: perfil de intercambio tipado y versionado `graph-exchange` v1.**
+  `graph.to_arrow_exchange(label=None)` en Python y
+  `arrow_export::exchange::{export, encode, decode}` en Rust. Son cuatro tablas
+  de esquema fijo (`nodes`, `edges`, `node_properties`, `edge_properties`) que
+  se leen de vuelta al mismo grafo, a diferencia de la vista analítica de
+  `to_arrow_complete`, que no cambia.
+  - **Falta frente a `null`:** una propiedad que falta no tiene fila; `null`
+    es una fila de tipo `"null"`.
+  - **Tipos:** cada valor va en la columna de su tipo (`bool`, `int`,
+    `float` con NaN/±inf/−0, `string`, `bytes` como Binary); listas y objetos
+    van como JSON etiquetado, que conserva el orden de las claves y las
+    repetidas. Los nodos llevan su `kind`.
+  - **Versión:** `nopaldb.profile` y `nopaldb.profile_version` en los
+    metadatos del esquema; `decode` rechaza otra versión, ids repetidos y
+    aristas con un extremo fuera de `nodes`.
+  - **Orden:** filas por id, parte del contrato.
+  - **Lectura:** el mismo estado consistente y el mismo subgrafo inducido por
+    etiqueta que `to_arrow_complete`. No es un respaldo: sin historia MVCC,
+    índices ni embeddings.
+
 ### Fixed
 - **Un algoritmo sin valor para un nodo ya no pasa las comparaciones del
   `where`.** `where leiden(n, labels = ["M"]) < 5` dejaba pasar los nodos
