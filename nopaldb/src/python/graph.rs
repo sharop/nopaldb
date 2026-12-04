@@ -966,6 +966,45 @@ impl PyGraph {
         Ok(dict)
     }
 
+    /// Export the graph as a package directory at `path`: the four
+    /// `graph-exchange` tables as Parquet files plus `manifest.json`
+    /// (versions, label, row counts and SHA-256 of each file). Written to a
+    /// temporary directory and renamed at the end; an existing `path` is an
+    /// error. With `label`, the subgraph induced by that label.
+    ///
+    /// Returns: the manifest as a dict.
+    #[pyo3(signature = (path, label=None))]
+    fn export_package<'py>(
+        &self,
+        py: Python<'py>,
+        path: std::path::PathBuf,
+        label: Option<String>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        crate::python::arrow::export_package(py, &self.graph()?, path, label)
+    }
+
+    /// Import a package written by `export_package`, all or nothing: the
+    /// manifest, hashes, row counts and every table are checked before
+    /// anything is written, then everything goes in one transaction.
+    ///
+    /// Args:
+    ///     on_conflict: what to do with an id that already exists:
+    ///         "error" (default; nothing is written), "skip_identical" (skip
+    ///         it if identical, fail if it differs) or "new_ids" (import
+    ///         everything with fresh ids).
+    ///
+    /// Returns: dict with `nodes` and `edges` written, `skipped_nodes`,
+    /// `skipped_edges`, and `node_ids` (package id -> new id, with "new_ids").
+    #[pyo3(signature = (path, on_conflict="error"))]
+    fn import_package<'py>(
+        &self,
+        py: Python<'py>,
+        path: std::path::PathBuf,
+        on_conflict: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        crate::python::arrow::import_package(py, &self.graph()?, path, on_conflict)
+    }
+
     /// Create a BulkLoader for high-throughput ingestion.
     ///
     /// The loader buffers up to `batch_size` nodes (and, separately, edges)

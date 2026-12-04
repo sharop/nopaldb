@@ -98,6 +98,13 @@ propiedad que falta de `None`, conserva el tipo de cada valor y el `kind` de los
 nodos, y su esquema no depende de los datos. Formato:
 [ARROW_EXPORT.md](../python/ARROW_EXPORT.md#intercambio-tipado-graph-exchange).
 
+Para mover el grafo entre bases o a disco, `graph.export_package(ruta)` escribe
+un **paquete de grafo**: un directorio con esas cuatro tablas en Parquet y un
+`manifest.json` con versiones, conteos y SHA-256 de cada archivo. Lo importa
+`otro.import_package(ruta, on_conflict="error")`, todo o nada; `on_conflict` es
+`"error"`, `"skip_identical"` (reintento sin efecto) o `"new_ids"` (copia con ids
+nuevos). Detalle: [ARROW_EXPORT.md](../python/ARROW_EXPORT.md#paquete-de-grafo-export_package--import_package).
+
 ## Schema
 
 ```python

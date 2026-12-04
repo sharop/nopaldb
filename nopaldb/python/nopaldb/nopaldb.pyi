@@ -2,6 +2,7 @@
 # Kept in sync with src/python/*.rs. Verified against the built extension by
 # python/scripts/check_stubs.py (mypy stubtest; type-only names live in
 # python/scripts/stubtest_allowlist.txt).
+import os
 from typing import Any, Callable, ClassVar, Iterator, Literal, Optional, TypedDict, final, overload
 
 __version__: str
@@ -418,6 +419,15 @@ class Graph:
     # Typed, versioned graph-exchange profile: IPC streams under the keys
     # nodes, edges, node_properties, edge_properties.
     def to_arrow_exchange(self, label: str | None = None) -> dict[str, bytes]: ...
+    # Graph package: a directory with the four graph-exchange tables as Parquet
+    # plus manifest.json. Import is all or nothing; on_conflict is "error",
+    # "skip_identical" or "new_ids".
+    def export_package(self, path: str | os.PathLike[str], label: str | None = None) -> dict[str, Any]: ...
+    def import_package(
+        self,
+        path: str | os.PathLike[str],
+        on_conflict: Literal["error", "skip_identical", "new_ids"] = "error",
+    ) -> dict[str, Any]: ...
     def bulk_loader(self, batch_size: int) -> "BulkLoader": ...
 
     # ── Embeddings & vector search ──────────────────────────────────

@@ -244,7 +244,7 @@ Notes:
 - Recommended syntax: `export` goes at the end of the query.
 - Prefix form (`export ...` before `find`) is not supported.
 - Export path is optional and must be passed with `path="..."`. If omitted, results are returned inline.
-- Arrow/Parquet exports are available via the Graph API: Rust has `to_arrow()` and `export_parquet()`; Python has `to_arrow()` / `to_arrow_complete()` (Arrow IPC bytes) — write Parquet from them with `pyarrow`.
+- Arrow/Parquet exports are available via the Graph API: Rust has `to_arrow()` and `export_parquet()`; Python has `to_arrow()` / `to_arrow_complete()` (Arrow IPC bytes) — write Parquet from them with `pyarrow`. To move a whole graph (typed properties and edges) between databases or into data tools, `export_package()` / `import_package()` write and read a versioned directory of Parquet files, in Rust and Python.
 
 ---
 
@@ -579,7 +579,7 @@ Notas:
 - Sintaxis recomendada: `export` va al final de la consulta.
 - La forma con prefijo (`export ...` antes de `find`) no está soportada.
 - La ruta de exportación es opcional y se pasa con `path="..."`. Si se omite, el resultado se devuelve inline.
-- Arrow/Parquet se exportan vía la API de Graph: en Rust `to_arrow()` y `export_parquet()`; en Python `to_arrow()` / `to_arrow_complete()` (bytes Arrow IPC) — el Parquet se escribe desde ahí con `pyarrow`.
+- Arrow/Parquet se exportan vía la API de Graph: en Rust `to_arrow()` y `export_parquet()`; en Python `to_arrow()` / `to_arrow_complete()` (bytes Arrow IPC) — el Parquet se escribe desde ahí con `pyarrow`. Para mover un grafo entero (propiedades tipadas y aristas) entre bases o hacia herramientas de datos, `export_package()` / `import_package()` escriben y leen un directorio versionado de archivos Parquet, en Rust y en Python.
 
 ---
 

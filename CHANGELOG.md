@@ -65,6 +65,23 @@ grafo de prueba; sin ellas reformulaba tras un error de sintaxis.
   - **Lectura:** el mismo estado consistente y el mismo subgrafo inducido por
     etiqueta que `to_arrow_complete`. No es un respaldo: sin historia MVCC,
     índices ni embeddings.
+- **Paquete de grafo: `export_package` / `import_package`.** Mueve un grafo
+  entero entre bases, o hacia pandas, Polars o DuckDB: un directorio con las
+  cuatro tablas de `graph-exchange` en Parquet y un `manifest.json` (versiones,
+  alcance, filas y SHA-256 de cada archivo). En Rust
+  (`Graph::export_package`, `Graph::import_package`,
+  `arrow_export::package::read_package`) y en Python.
+  - **Export:** lectura consistente, escrita en un directorio temporal y
+    renombrada al final; una ruta existente es un error, nunca se
+    sobrescribe.
+  - **Import, todo o nada:** valida manifest, hashes, filas y tablas antes de
+    escribir, y escribe en una transacción por el camino normal (WAL,
+    historia, índices e índices únicos).
+  - **`on_conflict`:** `error` (por defecto), `skip_identical` (un
+    reintento no duplica) o `new_ids` (copia con ids nuevos). No hay modo que
+    reemplace un nodo existente.
+  - No es un respaldo: sin historia MVCC, definiciones de índices ni
+    embeddings. `export_parquet` / `import_parquet` no cambian.
 
 ### Fixed
 - **Un algoritmo sin valor para un nodo ya no pasa las comparaciones del
