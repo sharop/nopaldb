@@ -70,6 +70,12 @@ class AnchorReport(TypedDict):
     cutoff: dict[str, Any]
     text_index: str
 
+# `Graph.structural_holes`: Burt's measures of one node.
+class HoleScores(TypedDict):
+    constraint: float
+    effective_size: float
+    efficiency: float
+
 # A KNN hit with `hydrate=True`.
 class KnnHit(TypedDict):
     node_id: str
@@ -246,6 +252,12 @@ class Graph:
         weight: Optional[str] = None,
         gamma: float = 0.1,
     ) -> dict[str, int]: ...
+    def structural_holes(
+        self,
+        labels: Optional[list[str]] = None,
+        edge_types: Optional[list[str]] = None,
+        weight: Optional[str] = None,
+    ) -> dict[str, HoleScores]: ...
     def leiden_hierarchy(
         self,
         labels: Optional[list[str]] = None,

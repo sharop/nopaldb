@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Huecos estructurales de Burt: `constraint(n)` y `effective_size(n)`.**
+  Miden cuánto conecta un nodo grupos que no se tocan, mirando solo su red
+  ego. Un constraint bajo y un tamaño efectivo alto marcan al intermediario:
+  la nota que une dos temas, la cuenta que es el único puente entre dos
+  grupos. Están en NQL (`find n.name, constraint(n) as c from (n:Persona)
+  order by c`), en Rust (`algorithms::StructuralHoles`) y en Python
+  (`graph.structural_holes(...)`, que devuelve también la eficiencia).
+  - **Opciones:** las de `leiden`: `labels`, `edge_types` y `weight`. Todas
+    las llamadas de una consulta llevan las mismas.
+  - **Definición:** la de NetworkX sobre un grafo dirigido. Los contactos
+    son predecesores y sucesores; el lazo de un par suma sus aristas en las
+    dos direcciones, y las aristas paralelas se suman.
+  - **Alcance:** corre sobre el grafo entero (o el alcance de sus opciones),
+    no sobre los nodos de la consulta, porque la medida de un nodo depende de
+    todos sus contactos. `clustering(n)` y `betweenness(n)`, en cambio, usan
+    los nodos de la consulta.
+  - **Sin contactos:** un nodo sin contactos da `null`, no 0. Los promedios
+    de un grupo cuentan solo los nodos con valor.
+  - **Pruebas:** contra NetworkX en el job de Python, y contra una
+    implementación de referencia en Rust sobre grafos sembrados con hubs.
+
+### Fixed
+- **Un algoritmo sin valor para un nodo ya no pasa las comparaciones del
+  `where`.** `where leiden(n, labels = ["M"]) < 5` dejaba pasar los nodos
+  fuera del alcance: su valor `null` comparaba como menor que cualquier
+  número. Ahora es "sin valor", como una propiedad que falta, y la
+  comparación da falso. Aplica a los tres caminos (un nodo, un salto y la
+  agregación de un salto) y a `constraint(n)` y `effective_size(n)` de los
+  nodos sin contactos.
+
+---
+
 ## [0.11.11] - 2026-12-03
 
 ### Added

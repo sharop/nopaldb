@@ -38,6 +38,19 @@ use aggregations::{has_aggregations, execute_aggregations,
     has_real_aggregations,
     precompute_for_query, lookup_algo_value};
 
+/// The value of a per-node algorithm for a node, in a condition. A node
+/// without a value (outside the scope of `leiden(n, labels = …)`, without
+/// contacts for `constraint(n)`) is "no value", like a missing property: a
+/// comparison with it is false. As `Some(Null)` it compared as less than
+/// every number, so `where leiden(n, labels = […]) < 5` kept the nodes
+/// outside the scope.
+fn algo_condition_value(name: &str, node_id: &NodeId, cache: &aggregations::AlgoResults) -> Option<PropertyValue> {
+    match lookup_algo_value(name, node_id, cache) {
+        PropertyValue::Null => None,
+        v => Some(v),
+    }
+}
+
 /// Evaluate a WHERE-style boolean expression against an already-projected row,
 /// using the algorithm cache to resolve `degree(e)`-style function calls.
 ///
@@ -139,7 +152,7 @@ fn row_leaf_with_algo(
             if let Some(PropertyValue::String(id_str)) = row.values.get(&id_key)
                 && let Ok(node_id) = uuid::Uuid::parse_str(id_str)
             {
-                Ok(Some(lookup_algo_value(name, &node_id, algo_cache)))
+                Ok(algo_condition_value(name, &node_id, algo_cache))
             } else {
                 Ok(None)
             }
@@ -2024,7 +2037,7 @@ impl<'a> Executor<'a> {
                                 }
                                 _ => None,
                             };
-                            Ok(node.map(|n| lookup_algo_value(name, &n.id, &agg_algo_cache)))
+                            Ok(node.and_then(|n| algo_condition_value(name, &n.id, &agg_algo_cache)))
                         }
                         _ => operators::eval_pattern_expression(m, e, &source_var, &target_var),
                     })
@@ -4886,7 +4899,7 @@ impl<'a> Executor<'a> {
                 } else {
                     return Err(operators::unsupported_here(e));
                 };
-                Ok(Some(lookup_algo_value(name, &node_id, cache)))
+                Ok(algo_condition_value(name, &node_id, cache))
             }
             _ => operators::eval_pattern_expression(m, e, source_var, target_var),
         })
@@ -6610,6 +6623,14 @@ impl<'a> Executor<'a> {
                             config.weight_property.as_deref().unwrap_or("none (1 per connected pair)"),
                         ));
                     }
+                }
+                if self.query_uses_function(&query, &["constraint", "effective_size"]) {
+                    explanation.push_str(
+                        "\nCost note: constraint() and effective_size() (structural holes, Burt 1992) \
+                         run once over the whole graph, or the scope of their options, not over the matched nodes; \
+                         about the sum of degree² over the nodes. Nodes without contacts give null. \
+                         Options: labels, edge_types, weight.",
+                    );
                 }
                 Ok(explanation)
             }

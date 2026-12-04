@@ -327,6 +327,51 @@ impl PyGraph {
         Ok(parts.into_iter().map(|(id, c)| (id.to_string(), c)).collect())
     }
 
+    /// Structural holes (Burt 1992) as {node_id: {"constraint",
+    /// "effective_size", "efficiency"}}.
+    ///
+    /// constraint: how tied a node is because its contacts know each other;
+    /// low means many structural holes (a broker). It can exceed 1 in small
+    /// dense networks. effective_size: contacts that are not redundant.
+    /// efficiency: effective_size over the number of contacts. A node
+    /// without contacts is absent: its measures are undefined, not 0.
+    ///
+    /// Contacts are predecessors and successors; a tie is the sum of the
+    /// edges in both directions, so parallel edges add up (as NetworkX on a
+    /// DiGraph with summed weights). labels / edge_types: scope, as in
+    /// `leiden`. weight: numeric edge property (an edge without it weighs 1).
+    /// Same options and result as NQL `constraint(n, ...)` and
+    /// `effective_size(n, ...)`. Runs over the whole graph with the GIL
+    /// released.
+    ///
+    /// Example:
+    ///     >>> holes = graph.structural_holes(edge_types=["KNOWS"])
+    ///     >>> brokers = sorted(holes, key=lambda n: holes[n]["constraint"])[:5]
+    #[cfg(feature = "algorithms")]
+    #[pyo3(signature = (labels=None, edge_types=None, weight=None))]
+    fn structural_holes(
+        &self,
+        py: Python<'_>,
+        labels: Option<Vec<String>>,
+        edge_types: Option<Vec<String>>,
+        weight: Option<String>,
+    ) -> PyResult<Py<PyDict>> {
+        let graph = self.graph()?;
+        let config = crate::algorithms::StructuralHolesConfig { labels, edge_types, weight_property: weight };
+        let scores = to_py_result(crate::python::runtime::block_on(py, async move {
+            crate::algorithms::StructuralHoles::new(config).compute(&*graph).await
+        }))?;
+        let out = PyDict::new(py);
+        for (id, s) in scores {
+            let d = PyDict::new(py);
+            d.set_item("constraint", s.constraint)?;
+            d.set_item("effective_size", s.effective_size)?;
+            d.set_item("efficiency", s.efficiency)?;
+            out.set_item(id.to_string(), d)?;
+        }
+        Ok(out.unbind())
+    }
+
     /// Leiden community hierarchy, coarsest first: a list of
     /// {node_id: community}, one per level.
     ///

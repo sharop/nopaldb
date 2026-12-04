@@ -8,6 +8,7 @@ pub mod clustering;
 pub mod degree;
 pub mod shortest_path;
 pub mod community;
+pub mod structural_holes;
 
 pub use pagerank::PageRank;
 pub use betweenness::BetweennessCentrality;
@@ -15,6 +16,7 @@ pub use clustering::ClusteringCoefficient;
 pub use degree::DegreeCentrality;
 pub use shortest_path::ShortestPath;
 pub use community::{LouvainCommunity, LeidenCommunity, LeidenConfig, LeidenHierarchy, LeidenHierarchyOptions};
+pub use structural_holes::{HoleScores, StructuralHoles, StructuralHolesConfig};
 
 
 

@@ -775,7 +775,7 @@ impl Expression {
     /// Returns true if expression is a per-node algorithm function.
     ///
     /// Estas funciones (degree, pagerank, betweenness, clustering, community,
-    /// leiden, community_fast, shortestPath) computan un valor por nodo y se
+    /// leiden, community_fast, constraint, effective_size, shortestPath) computan un valor por nodo y se
     /// pre-calculan globalmente. Aunque comparten el path de pre-cómputo con
     /// agregaciones, semánticamente NO son agregaciones — son válidas en WHERE
     /// y en proyecciones non-aggregated.
@@ -786,7 +786,8 @@ impl Expression {
                 Expression::FunctionCall { name, .. }
                     if matches!(name.to_lowercase().as_str(),
                         "pagerank" | "betweenness" | "clustering" | "degree"
-                        | "community" | "community_fast" | "leiden" | "shortestpath")
+                        | "community" | "community_fast" | "leiden" | "constraint"
+                        | "effective_size" | "shortestpath")
             )
     }
 
@@ -832,6 +833,8 @@ pub(crate) const NQL_FUNCTIONS: &[&str] = &[
     "count", "sum", "avg", "min", "max", "embedding_similarity", "knn_nodes",
     // Per-node algorithms.
     "pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden",
+    // Structural holes (Burt): constraint and effective size.
+    "constraint", "effective_size",
     "shortestPath",
     // Path between the two nodes of a row: `path(a, b)` (#416).
     "path",
