@@ -91,6 +91,13 @@ Son streams Arrow IPC (`pyarrow.ipc.open_stream(b).read_all()`). `to_arrow()`
 sin label solo trae `id`, `label` y `property_count`. Columnas y casos vacíos:
 [ARROW_EXPORT.md](../python/ARROW_EXPORT.md).
 
+Para leer el grafo de vuelta sin pérdida, `graph.to_arrow_exchange(label=None)`
+devuelve el perfil tipado y versionado `graph-exchange`: un dict con cuatro
+streams (`nodes`, `edges`, `node_properties`, `edge_properties`). Distingue una
+propiedad que falta de `None`, conserva el tipo de cada valor y el `kind` de los
+nodos, y su esquema no depende de los datos. Formato:
+[ARROW_EXPORT.md](../python/ARROW_EXPORT.md#intercambio-tipado-graph-exchange).
+
 ## Schema
 
 ```python
