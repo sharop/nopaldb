@@ -1145,6 +1145,23 @@ impl AstBuilder {
                 Rule::comparison_op => {
                     op = Some(self.parse_comparison_op(inner.as_str())?);
                 }
+                Rule::null_check => {
+                    // `x is not null` = `x != null`; `x is null` = `!(x != null)`.
+                    let subject = left.take().ok_or_else(|| {
+                        NopalError::QueryParseError("`is null` needs a value on its left".into())
+                    })?;
+                    let present = Expression::BinaryOp {
+                        left: Box::new(subject),
+                        op: BinaryOperator::NotEq,
+                        right: Box::new(Expression::Literal(PropertyValue::Null)),
+                    };
+                    let negated = inner.into_inner().next().map(|k| k.as_rule()) == Some(Rule::is_null_kw);
+                    return Ok(if negated {
+                        Expression::UnaryOp { op: UnaryOperator::Not, expr: Box::new(present) }
+                    } else {
+                        present
+                    });
+                }
                 _ => {}
             }
         }
@@ -1354,6 +1371,13 @@ impl AstBuilder {
                         }
                     }
                 }
+                Rule::distinct_arg => {
+                    let expr = inner
+                        .into_inner()
+                        .find(|p| p.as_rule() == Rule::expression)
+                        .ok_or_else(|| NopalError::QueryParseError("`distinct` needs an expression".into()))?;
+                    args.push(Expression::FunctionCall { name: "distinct".into(), args: vec![self.build_expression(expr)?] });
+                }
                 // Legacy support or direct wildcard matching if previous grammar logic persists
                 Rule::expression => {
                     args.push(self.build_expression(inner)?);
@@ -1376,11 +1400,14 @@ impl AstBuilder {
         match normalized.as_str() {
             "in" => return Ok(BinaryOperator::In),
             "not in" => return Ok(BinaryOperator::NotIn),
+            "contains" => return Ok(BinaryOperator::Contains),
+            "starts with" => return Ok(BinaryOperator::StartsWith),
+            "ends with" => return Ok(BinaryOperator::EndsWith),
             _ => {}
         }
         match op {
             "=" => Ok(BinaryOperator::Eq),
-            "!=" => Ok(BinaryOperator::NotEq),
+            "!=" | "<>" => Ok(BinaryOperator::NotEq),
             "<" => Ok(BinaryOperator::Lt),
             ">" => Ok(BinaryOperator::Gt),
             "<=" => Ok(BinaryOperator::LtEq),

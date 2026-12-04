@@ -59,6 +59,9 @@ lo que devuelve `to_nql`, y el test lo ejecuta sobre un grafo pequeño.
 | `MATCH (a:Animal) RETURN min(a.edad) AS menor, max(a.edad) AS mayor, sum(a.edad) AS total` | `find min(a.edad) as menor, max(a.edad) as mayor, sum(a.edad) as total from (a:Animal)` |
 | `MATCH (a:Animal WHERE a.zona = 'norte')-[r:JUEGA_CON]->(b) RETURN type(r) AS t, b.nombre` | `find r.type as t, b.nombre from (a:Animal)-[r:JUEGA_CON]->(b) where a.zona = "norte"` |
 | `MATCH (a:Animal) WHERE a.edad IS NULL RETURN a.nombre` | `find a.nombre from (a:Animal) where !(a.edad != null)` |
+| `MATCH (a:Animal) WHERE a.nombre CONTAINS 'o' AND NOT a.nombre STARTS WITH 'l' RETURN a.nombre` | `find a.nombre from (a:Animal) where (a.nombre contains "o") and !(a.nombre starts with "l")` |
+| `MATCH (a:Animal) WHERE a.nombre ENDS WITH 'a' RETURN a.nombre` | `find a.nombre from (a:Animal) where a.nombre ends with "a"` |
+| `MATCH (c:Cuidador)-[:CUIDA]->(a) RETURN c.nombre, count(DISTINCT a.zona) AS zonas` | `find c.nombre, count(distinct a.zona) as zonas from (c:Cuidador)-[:CUIDA]->(a)` |
 | `MATCH (a:Cuidador) RETURN a, id(a) AS i` | `find all(a), a.id as i from (a:Cuidador)` |
 
 En detalle:
@@ -70,8 +73,9 @@ En detalle:
   dentro de un patrón se suma al `WHERE` de la consulta.
 - **Expresiones:** literales (strings, enteros en cualquier base, flotantes,
   booleanos, `null`, listas), `n.prop`, `= <> < <= > >=`, `AND OR NOT`, `IN`
-  con una lista literal, `+ - * / %`, `IS [NOT] NULL`, y las funciones
-  `count` (también `count(*)`), `sum`, `avg`, `min`, `max`, `id`/`elementId`
+  con una lista literal, `STARTS WITH`, `ENDS WITH`, `CONTAINS`,
+  `+ - * / %`, `IS [NOT] NULL`, y las funciones `count` (también `count(*)`
+  y `count(DISTINCT x)`), `sum`, `avg`, `min`, `max`, `id`/`elementId`
   y `type`.
 - **Proyección:** `RETURN [DISTINCT]` con alias `AS` o `*`; `ORDER BY` con
   `ASC`/`DESC`; `SKIP`/`OFFSET` con `LIMIT`. Los agregados agrupan por las
@@ -84,8 +88,8 @@ En detalle:
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE`, `FOREACH`, `LOAD CSV` | solo lectura; las escrituras son `add`, `upsert`, `update`, `delete` de NQL |
 | `OPTIONAL MATCH`, `WITH`, `UNWIND`, `UNION`, `CALL` | sin equivalente en NQL por ahora |
 | `$param` | sin parámetros; el valor va en la consulta |
-| `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `=~`, `XOR`, `^`, `\|\|` | sin operador en NQL |
-| `count(DISTINCT x)`, `collect`, `size`, `labels`, `coalesce`, `toUpper`, … | sin función en NQL |
+| `=~`, `XOR`, `^`, `\|\|` | sin operador en NQL |
+| `DISTINCT` en un agregado que no es `count`, `collect`, `size`, `labels`, `coalesce`, `toUpper`, … | sin función en NQL |
 | `(n:A:B)`, `(n:!A)`, `(n:%)` | en NopalDB un nodo tiene una etiqueta |
 | `p = (a)-->(b)`, `shortestPath(…)` | sin valores de camino; para el más corto NQL tiene `find path(a, b) from (a), (b) where …` |
 | `-[*]->`, `-[*0..2]->`, `-[*2..]->`, `-[r*1..2]->` | NQL pide al menos un salto y una cota superior, y no liga la lista de aristas |

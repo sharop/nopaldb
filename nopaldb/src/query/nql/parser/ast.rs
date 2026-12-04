@@ -529,6 +529,12 @@ pub enum BinaryOperator {
     /// estricta elemento a elemento, como `=` (`Int(1)` no es `Float(1.0)`).
     In,
     NotIn,
+    /// `x contains "s"`, `x starts with "s"`, `x ends with "s"`: subcadena
+    /// de un string, distinguiendo mayúsculas. Si un lado no es string, el
+    /// resultado es falso (como Cypher, que da null y descarta la fila).
+    Contains,
+    StartsWith,
+    EndsWith,
 
     // Logical
     And,
@@ -917,6 +923,10 @@ impl std::fmt::Display for Expression {
             }
             Expression::UnaryOp { op: UnaryOperator::Not, expr } => write!(f, "!{expr}"),
             Expression::UnaryOp { op: UnaryOperator::Neg, expr } => write!(f, "-{expr}"),
+            // `count(distinct x)` se guarda como `count(distinct(x))`.
+            Expression::FunctionCall { name, args } if name == "distinct" && args.len() == 1 => {
+                write!(f, "distinct {}", args[0])
+            }
             Expression::FunctionCall { name, args } => {
                 write!(f, "{name}(")?;
                 for (i, a) in args.iter().enumerate() {
@@ -965,6 +975,9 @@ impl std::fmt::Display for BinaryOperator {
             BinaryOperator::GtEq => ">=",
             BinaryOperator::In => "in",
             BinaryOperator::NotIn => "not in",
+            BinaryOperator::Contains => "contains",
+            BinaryOperator::StartsWith => "starts with",
+            BinaryOperator::EndsWith => "ends with",
             BinaryOperator::And => "and",
             BinaryOperator::Or => "or",
             BinaryOperator::Add => "+",

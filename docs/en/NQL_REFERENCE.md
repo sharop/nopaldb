@@ -151,6 +151,7 @@ Specifies what information to retrieve from the matched patterns.
 - `find all(p)`: Returns `p.id`, `p.label` and every property of `p`.
 - `find p.name as name`: The column is the alias alone (since 0.10.3; until 0.10.2 the row also kept `p.name`).
 - `find count(*)`: Counts how many matches were found.
+- `find count(distinct a.city)`: Counts the different values, with the equality of `find distinct` (`3`, `3.0` and `"3"` are three). `count(distinct a)` counts different nodes. `distinct` goes only inside `count`; `sum(distinct x)` is an error.
 
 ### Columns of the result
 
@@ -180,7 +181,14 @@ from (p:Customer)
 Refine your search with logical conditions.
 
 ### Operators
-- **Comparison**: `=`, `!=`, `<`, `>`, `<=`, `>=`, `in [..]`, `not in [..]`
+- **Comparison**: `=`, `!=` (also `<>`), `<`, `>`, `<=`, `>=`, `in [..]`, `not in [..]`
+- **Text**: `contains`, `starts with`, `ends with`:
+  `where a.name contains "Pardo"`. Case-sensitive; with a value that is not a
+  string (a number, a missing property) the condition is false, not an error.
+  They read every candidate: an equality index does not serve them.
+- **Missing values**: `x is null` holds when the property is missing or
+  stored as `null`; `x is not null`, when it has a value. `x = null` matches
+  nothing, not even a missing property: write `is null`.
 - **Logical**: `and`, `or`. `and` binds tighter than `or`: `a and b or c` is
   `(a and b) or c`. Parentheses group: `a and (b or c)`.
 - **Negation**: `not <condition>` and `!`. `not` binds looser than a

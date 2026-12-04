@@ -587,6 +587,9 @@ fn check_aggregate_arg(expr: &Expression, variable: &str) -> Result<()> {
             check_aggregate_arg(right, variable)
         }
         Expression::UnaryOp { expr, .. } => check_aggregate_arg(expr, variable),
+        Expression::FunctionCall { name, args } if name == "distinct" => {
+            args.iter().try_for_each(|a| check_aggregate_arg(a, variable))
+        }
         _ => Ok(()),
     }
 }

@@ -60,6 +60,9 @@ NQL is what `to_nql` returns, and the test runs it against a small zoo graph
 | `MATCH (a:Animal) RETURN min(a.edad) AS menor, max(a.edad) AS mayor, sum(a.edad) AS total` | `find min(a.edad) as menor, max(a.edad) as mayor, sum(a.edad) as total from (a:Animal)` |
 | `MATCH (a:Animal WHERE a.zona = 'norte')-[r:JUEGA_CON]->(b) RETURN type(r) AS t, b.nombre` | `find r.type as t, b.nombre from (a:Animal)-[r:JUEGA_CON]->(b) where a.zona = "norte"` |
 | `MATCH (a:Animal) WHERE a.edad IS NULL RETURN a.nombre` | `find a.nombre from (a:Animal) where !(a.edad != null)` |
+| `MATCH (a:Animal) WHERE a.nombre CONTAINS 'o' AND NOT a.nombre STARTS WITH 'l' RETURN a.nombre` | `find a.nombre from (a:Animal) where (a.nombre contains "o") and !(a.nombre starts with "l")` |
+| `MATCH (a:Animal) WHERE a.nombre ENDS WITH 'a' RETURN a.nombre` | `find a.nombre from (a:Animal) where a.nombre ends with "a"` |
+| `MATCH (c:Cuidador)-[:CUIDA]->(a) RETURN c.nombre, count(DISTINCT a.zona) AS zonas` | `find c.nombre, count(distinct a.zona) as zonas from (c:Cuidador)-[:CUIDA]->(a)` |
 | `MATCH (a:Cuidador) RETURN a, id(a) AS i` | `find all(a), a.id as i from (a:Cuidador)` |
 
 In detail:
@@ -71,8 +74,9 @@ In detail:
   inside a pattern joins the query's `WHERE`.
 - **Expressions:** literals (strings, integers in any base, floats, booleans,
   `null`, lists), `n.prop`, `= <> < <= > >=`, `AND OR NOT`, `IN` with a
-  literal list, `+ - * / %`, `IS [NOT] NULL`, and the functions `count`
-  (also `count(*)`), `sum`, `avg`, `min`, `max`, `id`/`elementId` and `type`.
+  literal list, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `+ - * / %`,
+  `IS [NOT] NULL`, and the functions `count` (also `count(*)` and
+  `count(DISTINCT x)`), `sum`, `avg`, `min`, `max`, `id`/`elementId` and `type`.
 - **Projection:** `RETURN [DISTINCT]` with `AS` aliases or `*`; `ORDER BY`
   with `ASC`/`DESC`; `SKIP`/`OFFSET` with `LIMIT`. Aggregates group by the
   other columns, as in Cypher.
@@ -84,8 +88,8 @@ In detail:
 | `CREATE`, `MERGE`, `SET`, `DELETE`, `REMOVE`, `FOREACH`, `LOAD CSV` | read-only; writes are NQL `add`, `upsert`, `update`, `delete` |
 | `OPTIONAL MATCH`, `WITH`, `UNWIND`, `UNION`, `CALL` | no NQL equivalent yet |
 | `$param` | no parameters; put the value in the query |
-| `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `=~`, `XOR`, `^`, `\|\|` | no NQL operator |
-| `count(DISTINCT x)`, `collect`, `size`, `labels`, `coalesce`, `toUpper`, … | no NQL function |
+| `=~`, `XOR`, `^`, `\|\|` | no NQL operator |
+| `DISTINCT` in an aggregate other than `count`, `collect`, `size`, `labels`, `coalesce`, `toUpper`, … | no NQL function |
 | `(n:A:B)`, `(n:!A)`, `(n:%)` | a node has one label in NopalDB |
 | `p = (a)-->(b)`, `shortestPath(…)` | no path values; for a shortest path NQL has `find path(a, b) from (a), (b) where …` |
 | `-[*]->`, `-[*0..2]->`, `-[*2..]->`, `-[r*1..2]->` | NQL needs at least one hop and an upper bound, and does not bind the list of edges |

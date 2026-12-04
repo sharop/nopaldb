@@ -43,10 +43,29 @@ pub(crate) fn sql_aggregate<R>(
         Some(a) if !star => a,
         _ => return Err(NopalError::QueryExecutionError(format!("{name}() requires an argument"))),
     };
+    // `count(distinct x)` llega como `count(distinct(x))`: cuenta los
+    // valores distintos con la igualdad de `find distinct`.
+    let (arg, distinct) = match arg {
+        Expression::FunctionCall { name: d, args: inner } if d == "distinct" => match inner.as_slice() {
+            [x] if lower == "count" => (x, true),
+            _ => {
+                return Err(NopalError::QueryExecutionError(
+                    "distinct inside a function is only supported as count(distinct x)".into(),
+                ))
+            }
+        },
+        a => (a, false),
+    };
     let mut values = Vec::with_capacity(rows.len());
+    let mut seen = std::collections::HashSet::new();
     for row in rows {
         match eval(row, arg)? {
             None | Some(PropertyValue::Null) => {}
+            Some(v) if distinct => {
+                if seen.insert(v.clone()) {
+                    values.push(v);
+                }
+            }
             Some(v) => values.push(v),
         }
     }

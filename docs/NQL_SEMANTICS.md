@@ -125,7 +125,8 @@ Tested by:
 Current behaviour, which the tests pin down:
 
 - A comparison on a property the node does not have is **false**, for `!=` too. `r.p != 3` does not return nodes without `p`.
-- `= null` matches nothing, not even nodes without the property.
+- `= null` matches nothing, not even nodes without the property. `x is null` matches both a missing property and a stored `null`, and `x is not null` is `x != null`; the parser writes them as `!(x != null)` and `x != null`, the forms the Cypher translator already produced.
+- `contains`, `starts with` and `ends with` compare strings, case-sensitive; any other value on either side makes them false.
 - `=` compares typed values: `3` (integer) is not `3.0` (float), and `"3"` is not `3`. `<`, `>`, `<=` and `>=` compare integers and floats numerically, so `3 >= 3.0` is true. Aligning `=` with the ordering is part of [#269](https://github.com/sharop/nopaldb/issues/269).
 - Negative numbers are literals: `-5`, `-2.5`, in `where`, `set`, lists and function arguments.
 - `and` binds tighter than `or`, and parentheses group: `a and (b or c)`.

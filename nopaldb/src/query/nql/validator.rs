@@ -266,6 +266,11 @@ pub(crate) fn check_result_schema(query: &Query) -> Result<()> {
 pub(crate) fn check_known_functions<'e>(exprs: impl IntoIterator<Item = &'e Expression>) -> Result<()> {
     fn unknown(expr: &Expression) -> Option<(&str, &[Expression])> {
         match expr {
+            // `count(distinct x)`: el único lugar donde vale `distinct`.
+            Expression::FunctionCall { name, args } if name == "count" => match args.as_slice() {
+                [Expression::FunctionCall { name: d, args: inner }] if d == "distinct" => inner.iter().find_map(unknown),
+                _ => args.iter().find_map(unknown),
+            },
             Expression::FunctionCall { name, args } => {
                 if NQL_FUNCTIONS.contains(&name.as_str()) {
                     args.iter().find_map(unknown)
@@ -282,6 +287,11 @@ pub(crate) fn check_known_functions<'e>(exprs: impl IntoIterator<Item = &'e Expr
     let Some((name, args)) = exprs.into_iter().find_map(unknown) else {
         return Ok(());
     };
+    if name == "distinct" {
+        return Err(NopalError::SemanticError(
+            "distinct inside a function is only supported as count(distinct x)".into(),
+        ));
+    }
     if name.eq_ignore_ascii_case("id") {
         let var = match args {
             [Expression::Property { variable, property }] if property.is_empty() => variable.as_str(),

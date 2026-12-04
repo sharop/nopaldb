@@ -30,6 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     de un grupo cuentan solo los nodos con valor.
   - **Pruebas:** contra NetworkX en el job de Python, y contra una
     implementación de referencia en Rust sobre grafos sembrados con hubs.
+- **NQL: `contains`, `starts with` y `ends with`.** Comparan strings y
+  distinguen mayúsculas: `where a.nombre contains "Pardo"`. Si un lado no es
+  string, la condición es falsa y no da error. No usan índices de igualdad.
+  En Cypher, `CONTAINS`, `STARTS WITH` y `ENDS WITH` se traducen a ellos.
+- **NQL: `is null` / `is not null` y `<>`.** `x is null` se cumple si la
+  propiedad falta o vale `null`; `x = null` no encuentra una propiedad
+  ausente. `<>` es `!=`.
+- **NQL: `count(distinct x)`.** Cuenta los valores distintos con la igualdad
+  de `find distinct`, y `count(distinct a)` cuenta nodos distintos. Vale en
+  cada camino: un nodo, uno o varios saltos, con o sin `group by`, en
+  `having` y en `order by`. `distinct` dentro de otro agregado es un error
+  que lo dice. En Cypher, `count(DISTINCT x)` se traduce a él.
+
+Son las formas que más fallaban cuando un LLM escribía consultas para un
+grafo de prueba; sin ellas reformulaba tras un error de sintaxis.
 
 ### Fixed
 - **Un algoritmo sin valor para un nodo ya no pasa las comparaciones del
