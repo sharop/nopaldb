@@ -39,12 +39,19 @@ features = ["full"]
 
 [dependencies]
 # Turtle: parser (oxttl) y modelo RDF (oxrdf). oxttl pinea oxrdf EXACTO
-# (`=0.3.4`): se suben juntos o no compila. `default-features = false` es el
+# (`=0.3.5`, y oxjsonld también): se suben juntos o no compila. `default-features = false` es el
 # default upstream, pero se escribe: si alguien activara `rdf-12` (triples
 # citados), `Term` ganaría una variante y los `match` exhaustivos del
-# importer dejarían de compilar. MSRV de ambos: 1.87 (el piso es 1.89).
-oxttl = { version = "0.2.4", default-features = false, optional = true }
-oxrdf = { version = "0.3.4", default-features = false, optional = true }
+# importer dejarían de compilar. MSRV: 1.87 (oxjsonld igual, saphyr 1.85; el piso es 1.89).
+oxttl = { version = "0.2.5", default-features = false, optional = true }
+oxrdf = { version = "0.3.5", default-features = false, optional = true }
+# JSON-LD / YAML-LD (feature `json-ld`). oxjsonld is oxttl's sibling and pins
+# the same oxrdf (hence oxttl 0.2.5 / oxrdf 0.3.5). Without `default-features`
+# it has no HTTP client: a remote `@context` cannot be fetched, by design.
+# saphyr is a pure-Rust YAML 1.2 parser (no C port, no unsafe-libyaml);
+# without `default-features` it skips the encoding_rs decoder (input is &str).
+oxjsonld = { version = "0.2.7", default-features = false, optional = true }
+saphyr = { version = "0.4.1", default-features = false, optional = true }
 # Cypher de solo lectura (feature `cypher`): solo el parser; la traducción a
 # NQL vive en `query::cypher`. Pin exacto: el AST cambia entre versiones
 # menores y el traductor hace `match` sobre él. MSRV 1.88.
@@ -92,7 +99,7 @@ regex = { version = "1", optional = true }      # SHACL sh:pattern constraint ev
 [dev-dependencies]
 # Oracle for the export tests: the same Turtle parser the importer uses, as an
 # independent check that what the exporter writes is Turtle.
-oxttl = { version = "0.2.4", default-features = false }
+oxttl = { version = "0.2.5", default-features = false }
 tempfile = "3.19"
 anyhow = "1.0"
 rand = "0.9"
@@ -123,6 +130,9 @@ algorithms = []
 hypergraph = []
 reasoner = []
 owl-import = ["reasoner", "dep:oxttl", "dep:oxrdf"]
+# JSON-LD and YAML-LD in the same bridge: parsed to the triples `owl-import`
+# already imports. Outside `semantic` so its crates stay opt-in.
+json-ld = ["owl-import", "dep:oxjsonld", "dep:saphyr"]
 # SHACL loads shapes from Turtle (the bridge's parser) and resolves `sh:class`
 # through the taxonomy, so it needs `owl-import` (which brings `reasoner`).
 # A `shacl` without them was an engine with no standard way in.
@@ -135,8 +145,9 @@ full-isolation = []              # Isolation levels + lock manager + deadlock de
 # Python compound features
 python-reasoner = ["python", "reasoner"]
 python-owl = ["python", "owl-import"]
+python-jsonld = ["python-owl", "json-ld"]
 python-shacl = ["python", "shacl"]
-python-full = ["python", "python-reasoner", "python-owl", "python-shacl", "full", "cypher"]
+python-full = ["python", "python-reasoner", "python-owl", "python-jsonld", "python-shacl", "full", "cypher"]
 
 # --- Tier meta-features ---
 core       = ["storage-redb", "analytics", "algorithms", "ml", "hypergraph", "embeddings", "embeddings-index", "fulltext", "hybrid"]

@@ -3865,6 +3865,53 @@ impl Graph {
         Ok(report)
     }
 
+    /// Import a JSON-LD document: the same import as [`Graph::import_turtle`]
+    /// (identity by IRI, idempotent, same report), from JSON-LD text.
+    ///
+    /// `context` is an optional, already composed JSON-LD context (an
+    /// object, an array of them, or anything a `@context` may hold). It is
+    /// applied before the document's own `@context`, so the document wins
+    /// where both define a term. Nothing is fetched: a remote context, in
+    /// either, is [`NopalError::RdfRemoteContext`] and nothing is written.
+    /// A named graph (`@graph` next to an `@id`) is an error too.
+    ///
+    /// JSON-LD drops keys that map to no IRI; the import names them in
+    /// `warnings` (see [`crate::rdf_owl`], "JSON-LD and YAML-LD").
+    #[cfg(feature = "json-ld")]
+    pub async fn import_jsonld(
+        &self,
+        source: &str,
+        context: Option<&serde_json::Value>,
+    ) -> Result<crate::rdf_owl::importer::ImportReport> {
+        let doc = crate::rdf_owl::jsonld::parse_jsonld(source, context)?;
+        self.import_parsed_rdf(&doc).await
+    }
+
+    /// Import a YAML-LD document (YAML 1.2 written as JSON-LD, such as the
+    /// frontmatter of a markdown file). Converted to JSON and imported as in
+    /// [`Graph::import_jsonld`], with the same `context`. An unquoted `80` or
+    /// `true` is a number or a boolean, as YAML says; quote it to keep text.
+    #[cfg(feature = "json-ld")]
+    pub async fn import_yamlld(
+        &self,
+        source: &str,
+        context: Option<&serde_json::Value>,
+    ) -> Result<crate::rdf_owl::importer::ImportReport> {
+        let doc = crate::rdf_owl::jsonld::parse_yamlld(source, context)?;
+        self.import_parsed_rdf(&doc).await
+    }
+
+    #[cfg(feature = "json-ld")]
+    async fn import_parsed_rdf(
+        &self,
+        doc: &crate::rdf_owl::importer::ParsedDocument,
+    ) -> Result<crate::rdf_owl::importer::ImportReport> {
+        let mut taxonomy = self.index_manager.get_or_create_taxonomy();
+        let report = crate::rdf_owl::importer::import_parsed(self, &mut taxonomy, doc).await?;
+        self.index_manager.set_taxonomy(taxonomy).await;
+        Ok(report)
+    }
+
     /// Prefixes declared by the Turtle documents imported into this graph
     /// (`prefix → namespace IRI`), merged across imports with the latest
     /// declaration winning. Empty for a graph that never imported Turtle.

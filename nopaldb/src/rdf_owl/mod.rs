@@ -87,6 +87,45 @@
 //! (`_:<hash>-<label>`), so re-importing the same file is idempotent and two
 //! files that both say `_:b0` never collide.
 //!
+//! # JSON-LD and YAML-LD
+//!
+//! With the `json-ld` feature, `Graph::import_jsonld` and
+//! `Graph::import_yamlld` parse JSON-LD (with `oxjsonld`, the same family as
+//! the Turtle parser) and YAML-LD (YAML 1.2 with `saphyr`, converted to JSON)
+//! into the same triples, and the import from there on *is* the Turtle
+//! import: same identity, same tables above, same report, idempotent.
+//!
+//! - **The context comes from the caller, composed.** The optional `context`
+//!   argument is applied before the document's own `@context`, so the
+//!   document wins where both define a term. The core reads no files and
+//!   composes nothing from folders.
+//! - **No network.** A remote `@context` (in the document or in the caller's
+//!   context) is [`crate::NopalError::RdfRemoteContext`], naming the IRI, and
+//!   nothing is written.
+//! - **No named graphs.** A `@graph` next to an `@id` is an error: the
+//!   property graph has nowhere to keep the graph name, and skipping the
+//!   triples would lose data. A `@graph` without `@id` is the default graph
+//!   and imports normally, and so does a top-level array.
+//! - **YAML types.** The YAML core schema applies: an unquoted `80` or `true`
+//!   becomes an `xsd:integer` or `xsd:boolean` literal; quote it to keep it
+//!   as text. A stream of several documents, a non-string key, a tag and
+//!   NaN/∞ are errors (JSON has no form for them).
+//! - **Blank nodes** are numbered by first appearance, so the same document
+//!   always yields the same `_:<hash>-<label>` identities and a re-import
+//!   writes nothing. The hash is that of the source text, so the same
+//!   content in Turtle and in JSON-LD gives blank nodes with different ids.
+//!
+//! The two Turtle warnings become:
+//!
+//! | Turtle | JSON-LD / YAML-LD |
+//! |---|---|
+//! | relative IRI without `@base`, resolved against [`importer::DEFAULT_BASE`] | the same, and the same warning, when no context sets `@base` |
+//! | `:Foo` without `@prefix :`, resolved against [`importer::DEFAULT_NAMESPACE`] | nothing is assumed. JSON-LD *drops* a key with no term and no `@vocab`; the import names every dropped key in one warning (it parses a second time with a sentinel `@vocab` to find them) |
+//!
+//! Syntax errors carry line and column of the JSON or YAML source. Errors
+//! of the JSON-LD algorithm itself (an invalid context, say) carry none: the
+//! parser read the document with the caller's context spliced in.
+//!
 //! # Databases imported before 0.5.10
 //!
 //! The first importer identified everything by label and stored the raw token
@@ -136,3 +175,6 @@ pub mod importer;
 
 #[cfg(feature = "owl-import")]
 pub mod exporter;
+
+#[cfg(feature = "json-ld")]
+pub(crate) mod jsonld;

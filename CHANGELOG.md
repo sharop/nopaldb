@@ -82,6 +82,27 @@ grafo de prueba; sin ellas reformulaba tras un error de sintaxis.
     reemplace un nodo existente.
   - No es un respaldo: sin historia MVCC, definiciones de índices ni
     embeddings. `export_parquet` / `import_parquet` no cambian.
+- **Importar JSON-LD y YAML-LD junto a Turtle (#472).** Feature nueva
+  `json-ld`, fuera de `semantic`: `Graph::import_jsonld` y
+  `Graph::import_yamlld` en Rust, `graph.import_jsonld(source, context=None)`
+  y `graph.import_yamlld(...)` en Python (incluidos en `python-full`). Se
+  parsean a los mismos triples que Turtle y el import es el mismo: identidad
+  por IRI, re-importar no escribe nada, mismo reporte. Un mismo contenido en
+  las tres sintaxis da el mismo grafo (hay un test).
+  - **Contexto:** opcional y ya compuesto por quien llama; va antes del
+    `@context` del documento, que gana. El núcleo no lee archivos.
+  - **Sin red:** un `@context` remoto es `NopalError::RdfRemoteContext`, con
+    el IRI, y no se escribe nada.
+  - **Grafos con nombre:** un `@graph` junto a un `@id` es un error; el grafo
+    de propiedades no tiene dónde guardarlos.
+  - **Avisos:** un IRI relativo sin `@base` se resuelve y avisa como en
+    Turtle. JSON-LD no asume namespace: descarta las claves sin término ni
+    `@vocab`, y el reporte las nombra.
+  - **YAML:** `saphyr` (Rust puro). Un `80` o `true` sin comillas es número o
+    booleano; varios documentos, claves no textuales, etiquetas y NaN son
+    error.
+  - **Dependencias:** `oxttl` 0.2.5 y `oxrdf` 0.3.5 (los pide `oxjsonld`);
+    `oxjsonld` y `saphyr` solo con la feature.
 
 ### Fixed
 - **Un algoritmo sin valor para un nodo ya no pasa las comparaciones del

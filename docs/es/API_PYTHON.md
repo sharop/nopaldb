@@ -203,6 +203,8 @@ OWL:
 
 ```python
 stats = graph.import_turtle(open("ontology.ttl").read())   # recibe el TEXTO Turtle, no la ruta
+stats = graph.import_jsonld(texto_json, context=contexto)    # JSON-LD; contexto ya compuesto (dict, list o texto JSON)
+stats = graph.import_yamlld(frontmatter, context=contexto)   # YAML-LD; un contexto remoto es error, nada se descarga
 ttl, report = graph.export_turtle()        # texto Turtle + reporte; report["skipped"] == [] ⇒ export fiel
 report = graph.export_owl_file("salida.ttl")   # mismo reporte, escribe el archivo
 prefixes = graph.rdf_prefixes()              # {prefijo: namespace} de los documentos importados

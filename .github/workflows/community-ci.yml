@@ -25,8 +25,8 @@ jobs:
           echo "MSRV=$MSRV" >> "$GITHUB_ENV"
           rustup toolchain install "$MSRV" --profile minimal
       - name: Check with the minimum supported Rust
-        # `cypher` no está en `full`; open-cypher pide 1.88.
-        run: cargo +"$MSRV" check -p nopaldb --features full,cypher
+        # `cypher` y `json-ld` no están en `full`; open-cypher pide 1.88.
+        run: cargo +"$MSRV" check -p nopaldb --features full,cypher,json-ld
 
   build-test:
     runs-on: ubuntu-latest
@@ -104,6 +104,14 @@ jobs:
           cargo clippy -p nopaldb --features cypher -- -D warnings
           cargo test -p nopaldb --features cypher --test cypher_read_only_test
           cargo test -p nopaldb --features cypher --doc cypher
+
+      # JSON-LD / YAML-LD (feature `json-ld`, fuera de `full`): ningún otro
+      # paso la compila.
+      - name: JSON-LD / YAML-LD import
+        run: |
+          cargo clippy -p nopaldb --features json-ld -- -D warnings
+          cargo test -p nopaldb --features json-ld --lib rdf_owl
+          cargo test -p nopaldb --features json-ld --test jsonld_import_test
 
       - name: Test core tier
         run: cargo test -p nopaldb --features core --lib

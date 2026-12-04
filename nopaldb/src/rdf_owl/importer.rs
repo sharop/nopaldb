@@ -100,7 +100,7 @@ fn is_reserved_namespace(iri: &str) -> bool {
 // Public result type
 // ---------------------------------------------------------------------------
 
-/// Summary of a Turtle import operation. Every counter counts what this call
+/// Summary of an RDF import (Turtle, JSON-LD or YAML-LD). Every counter counts what this call
 /// **created**; a second import of the same document reports zeros.
 #[derive(Debug, Clone, Default)]
 pub struct ImportReport {
@@ -270,7 +270,7 @@ fn has_relative_iri_ref(source: &str) -> bool {
 /// FNV-1a, 64-bit. Written out instead of using `DefaultHasher` because the
 /// value is persisted (in blank-node identities) and `DefaultHasher` makes no
 /// stability promise across Rust versions.
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
         h ^= u64::from(*b);
@@ -745,6 +745,19 @@ pub async fn import_turtle(
 ) -> Result<ImportReport> {
     // Step 1 — parse. Fails here, before any write, on malformed input.
     let doc = parse_turtle(source)?;
+    import_parsed(graph, taxonomy, &doc).await
+}
+
+/// The passes of [`import_turtle`] over an already parsed document: what
+/// every RDF syntax shares once its triples, prefixes, warnings and
+/// document hash (the identity of its blank nodes) are known. A parser for
+/// another syntax builds a [`ParsedDocument`] and calls this; the import
+/// then behaves exactly as for Turtle.
+pub(crate) async fn import_parsed(
+    graph: &Graph,
+    taxonomy: &mut TaxonomyIndex,
+    doc: &ParsedDocument,
+) -> Result<ImportReport> {
     let hash = doc.document_hash;
     let triples = &doc.triples;
 

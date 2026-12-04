@@ -106,7 +106,7 @@ date-changelog:
 # intérprete actual (`maturin develop -m nopaldb/Cargo.toml`, features del
 # pyproject). Lo corre el job python-stubs del CI; en local, con el venv
 # activado. Stubs (mypy stubtest), samples ejecutables y mypy --strict.
-PY_SAMPLES := roundtrip arrow_exchange graph_package turtle_roundtrip cypher fulltext_analyzer unique_index hybrid_filter hybrid_labels anchors structural_holes nql_scores shacl reasoner hnsw migrate stats bulk_loader graphrag global_search networkx time_travel typecheck
+PY_SAMPLES := roundtrip arrow_exchange graph_package turtle_roundtrip jsonld cypher fulltext_analyzer unique_index hybrid_filter hybrid_labels anchors structural_holes nql_scores shacl reasoner hnsw migrate stats bulk_loader graphrag global_search networkx time_travel typecheck
 check-python:
 	$(PYTHON) nopaldb/python/scripts/check_stubs.py
 	$(PYTHON) nopaldb/python/scripts/check_cheatsheet.py

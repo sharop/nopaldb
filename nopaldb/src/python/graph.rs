@@ -2071,16 +2071,65 @@ impl PyGraph {
         let report = to_py_result(
             crate::python::runtime::block_on(py, async move { graph.import_turtle(&source).await })
         )?;
-        let dict = pyo3::types::PyDict::new(py);
-        dict.set_item("classes_added",        report.classes_added)?;
-        dict.set_item("subclass_edges_added", report.subclass_edges_added)?;
-        dict.set_item("disjoint_pairs_added", report.disjoint_pairs_added)?;
-        dict.set_item("instances_added",      report.instances_added)?;
-        dict.set_item("triples_skipped",      report.triples_skipped)?;
-        dict.set_item("edges_created",        report.edges_created)?;
-        dict.set_item("placeholders_created", report.placeholders_created)?;
-        dict.set_item("warnings",             report.warnings.clone())?;
-        Ok(dict.into())
+        import_report_to_dict(py, &report)
+    }
+
+    /// Importa un documento JSON-LD: el mismo import que `import_turtle`
+    /// (identidad por IRI, idempotente, el mismo reporte).
+    ///
+    /// Args:
+    ///     source: el documento JSON-LD (texto).
+    ///     context: contexto JSON-LD ya compuesto por quien llama (dict, list
+    ///         o texto JSON), o None. Se aplica antes del `@context` propio
+    ///         del documento: el del documento gana. Nada se descarga: un
+    ///         contexto remoto es un error y no se escribe nada.
+    ///
+    /// Returns:
+    ///     dict: el mismo reporte que `import_turtle`. Las claves sin IRI
+    ///     (sin término ni `@vocab`) que JSON-LD descarta se nombran en
+    ///     `warnings`.
+    ///
+    /// Requires:
+    ///     Wheel compilado con `--features python-jsonld` (incluido en `python-full`).
+    #[cfg(feature = "python-jsonld")]
+    #[pyo3(signature = (source, context=None))]
+    fn import_jsonld(
+        &self,
+        py: Python<'_>,
+        source: &str,
+        context: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<pyo3::types::PyDict>> {
+        let graph = self.graph()?;
+        let source = source.to_string();
+        let context = jsonld_context(py, context)?;
+        let report = to_py_result(crate::python::runtime::block_on(py, async move {
+            graph.import_jsonld(&source, context.as_ref()).await
+        }))?;
+        import_report_to_dict(py, &report)
+    }
+
+    /// Importa un documento YAML-LD (JSON-LD escrito en YAML, como el
+    /// frontmatter de un markdown). Igual que `import_jsonld`, con el mismo
+    /// `context`. Un `80` o `true` sin comillas es número o booleano, como
+    /// dice YAML; entre comillas queda como texto.
+    ///
+    /// Requires:
+    ///     Wheel compilado con `--features python-jsonld` (incluido en `python-full`).
+    #[cfg(feature = "python-jsonld")]
+    #[pyo3(signature = (source, context=None))]
+    fn import_yamlld(
+        &self,
+        py: Python<'_>,
+        source: &str,
+        context: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<pyo3::types::PyDict>> {
+        let graph = self.graph()?;
+        let source = source.to_string();
+        let context = jsonld_context(py, context)?;
+        let report = to_py_result(crate::python::runtime::block_on(py, async move {
+            graph.import_yamlld(&source, context.as_ref()).await
+        }))?;
+        import_report_to_dict(py, &report)
     }
 
     /// Exporta el contenido RDF del grafo como Turtle.
@@ -2852,4 +2901,36 @@ fn violations_to_py<'py>(
         list.append(d)?;
     }
     Ok(list)
+}
+
+/// The report of an RDF import as the dict `import_turtle` has always returned.
+#[cfg(feature = "python-owl")]
+fn import_report_to_dict(
+    py: Python<'_>,
+    report: &crate::rdf_owl::importer::ImportReport,
+) -> PyResult<Py<pyo3::types::PyDict>> {
+    let dict = pyo3::types::PyDict::new(py);
+    dict.set_item("classes_added",        report.classes_added)?;
+    dict.set_item("subclass_edges_added", report.subclass_edges_added)?;
+    dict.set_item("disjoint_pairs_added", report.disjoint_pairs_added)?;
+    dict.set_item("instances_added",      report.instances_added)?;
+    dict.set_item("triples_skipped",      report.triples_skipped)?;
+    dict.set_item("edges_created",        report.edges_created)?;
+    dict.set_item("placeholders_created", report.placeholders_created)?;
+    dict.set_item("warnings",             report.warnings.clone())?;
+    Ok(dict.into())
+}
+
+/// A JSON-LD context from Python: JSON text, or any JSON-shaped value
+/// (dict, list), which goes through `json.dumps`.
+#[cfg(feature = "python-jsonld")]
+fn jsonld_context(py: Python<'_>, context: Option<&Bound<'_, PyAny>>) -> PyResult<Option<serde_json::Value>> {
+    let Some(ctx) = context.filter(|c| !c.is_none()) else { return Ok(None) };
+    let text: String = match ctx.extract::<String>() {
+        Ok(s) => s,
+        Err(_) => py.import("json")?.call_method1("dumps", (ctx,))?.extract()?,
+    };
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("context is not JSON: {e}")))
 }
