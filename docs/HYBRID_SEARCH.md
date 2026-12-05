@@ -525,7 +525,7 @@ limit 10
 | `rrf_k` | number > 0 | 60 | the RRF constant; lower makes rank 1 weigh more |
 | `ef_search` | integer ≥ 1 | 100 | HNSW beam width for the vector branch (30 until 0.10.12) |
 | `overfetch` | integer ≥ 1 | 4 | each branch fetches `K × overfetch` candidates before fusion |
-| `text_index` | string | auto | full-text index name (`Label_property`); auto picks the first one matching the label |
+| `text_index` | string | auto | full-text index name, as `create index` returned it (`Label_property`, or `Label_property_fulltext` when the property also has an equality index); auto picks the only full-text index of the label |
 
 An unknown option, a value of the wrong kind, or a wrong number of positional
 arguments is a validation error that names the problem. (Until 0.5.19 a

@@ -453,8 +453,17 @@ create index on Persona(email)                     // hash (default): búsquedas
 create index on Persona(edad) type btree           // rangos
 create index on Articulo(cuerpo) type fulltext     // búsqueda de texto BM25, la usa hybrid()
 create unique index on Persona(email)              // rechaza una segunda Persona con el mismo email
-drop index Persona_email                           // el nombre es Label_propiedad
+drop index Persona_email                           // por nombre, el que devolvió `create index`
 ```
+
+Un índice es su etiqueta, su propiedad y su tipo: una propiedad puede tener un
+índice de igualdad (hash o btree) y uno full-text, y la igualdad usa el primero
+mientras `hybrid()` usa el segundo. El nombre sirve para `drop index` y
+`list_indexes`: `Label_propiedad` para el primer índice de una propiedad, luego
+`Label_propiedad_<tipo>` (`Articulo_cuerpo_fulltext`), y luego eso con `_2`,
+`_3`, … cuando otra etiqueta escribe el mismo nombre (`Doc_a(b)` y `Doc(a_b)`).
+Hasta 0.11.13 el nombre era la identidad, así que el segundo índice de una
+propiedad fallaba con `already exists`.
 
 Un índice **único** (hash o btree) rechaza toda escritura — `add`, `update`,
 una transacción, la carga masiva — que deje dos nodos de la etiqueta con el

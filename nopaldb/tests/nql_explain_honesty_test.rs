@@ -70,8 +70,9 @@ async fn no_index_reports_scan_with_reason() -> Result<()> {
 #[cfg(feature = "fulltext")]
 #[tokio::test]
 async fn fulltext_index_reports_scan_for_equality() -> Result<()> {
-    // Divergencia #5 resuelta: un índice fulltext con predicado `=` truena
-    // en runtime y cae a scan; antes EXPLAIN lo reportaba como seek porque
+    // Divergencia #5 resuelta: la igualdad no usa un índice fulltext y
+    // recorre la etiqueta (hasta 0.11.12 la consulta al índice fallaba y
+    // caía a scan, #474); antes EXPLAIN lo reportaba como seek porque
     // solo compilaba el nombre contra la metadata.
     let graph = graph_with_people().await?;
     graph.execute_statement("create index on Person(name) type fulltext").await?;

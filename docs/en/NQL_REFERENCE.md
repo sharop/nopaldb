@@ -448,8 +448,17 @@ create index on Person(email)                      // hash (default): equality l
 create index on Person(age) type btree             // range queries
 create index on Article(body) type fulltext        // BM25 text search, used by hybrid()
 create unique index on Person(email)               // refuses a second Person with the same email
-drop index Person_email                            // the name is Label_property
+drop index Person_email                            // by name, as `create index` returned it
 ```
+
+An index is its label, property and type: one property can carry an equality
+index (hash or btree) and a full-text one, and equality uses the first while
+`hybrid()` uses the second. The name is a handle for `drop index` and
+`list_indexes`: `Label_property` for the first index of a property, then
+`Label_property_<type>` (`Article_body_fulltext`), then that with `_2`, `_3`, …
+when a label spells the same name (`Doc_a(b)` and `Doc(a_b)`). Until 0.11.13
+the name was the identity, so the second index on a property failed with
+`already exists`.
 
 A **unique** index (hash or btree) refuses any write — `add`, `update`, a
 transaction, the bulk loader — that would leave two nodes of the label with
