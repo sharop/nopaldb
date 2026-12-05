@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.11.12] - unreleased
 
 ### Added
 - **Huecos estructurales de Burt: `constraint(n)` y `effective_size(n)`.**
