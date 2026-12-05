@@ -184,6 +184,12 @@ composed; nothing is fetched (a remote `@context` is an error), a named graph
 is an error, and a key JSON-LD drops for lack of a term or `@vocab` is named
 in `warnings`.
 
+**Edited documents:** the import only adds. To re-import a document that
+was edited (a note, a regenerated file) and have what it no longer says
+removed, pass the subjects it replaces: `import_turtle(text, replace=[iri])`
+(also in `import_jsonld` / `import_yamlld`). The node, its id and the edges
+into it stay; an empty document with `replace` deletes the subject.
+
 **In NQL:** `instanceOf(n, "C")` reads those `instanceOf` edges, so every
 type of a node counts, and the class can be named by label, `prefix:Local`
 or full IRI (`"flora:Rosa"`, `"http://…#Rosa"`); see the NQL reference.

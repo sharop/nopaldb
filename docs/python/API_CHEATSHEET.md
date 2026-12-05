@@ -94,7 +94,7 @@ Text in, never a path. Same import (identity by IRI, idempotent, same report) fo
 
 | method | what it does |
 |---|---|
-| `import_turtle(ttl_source: str) -> dict` | Turtle → classes, `subClassOf`, individuals, edges, typed properties. |
+| `import_turtle(ttl_source: str, replace=None) -> dict` | Turtle → classes, `subClassOf`, individuals, edges, typed properties. Additive; `replace=[iri, …]` makes the document the whole truth about those subjects (an edit removes what it dropped; an empty document deletes). Same `replace` in the two below. |
 | `import_jsonld(source: str, context=None) -> dict` | JSON-LD; `context` (dict, list or JSON text) is the caller's composed context, applied before the document's. No network: a remote context is an error. Feature `json-ld`. |
 | `import_yamlld(source: str, context=None) -> dict` | YAML-LD (such as a markdown frontmatter), as `import_jsonld`. Unquoted `80` / `true` are number / boolean. |
 | `export_turtle() -> tuple[str, dict]` | The RDF part of the graph as Turtle; `report["skipped"] == []` means faithful. |

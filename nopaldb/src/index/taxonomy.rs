@@ -119,6 +119,21 @@ impl TaxonomyIndex {
         }
     }
 
+    /// Forget that `individual` is an instance of `class` (its `instanceOf`
+    /// edge was removed). Idempotent.
+    pub fn unregister_instance(&mut self, individual: NodeId, class: NodeId) {
+        if !self.instance_types.get(&individual).is_some_and(|t| t.contains(&class)) {
+            return;
+        }
+        let map = Arc::make_mut(&mut self.instance_types);
+        if let Some(types) = map.get_mut(&individual) {
+            types.retain(|&c| c != class);
+            if types.is_empty() {
+                map.remove(&individual);
+            }
+        }
+    }
+
     /// Declared types of `individual`; empty when nothing was registered (a node
     /// created by hand or by NQL, or a database written before 0.5.10).
     pub fn types_of(&self, individual: NodeId) -> &[NodeId] {
@@ -463,7 +478,14 @@ impl TaxonomyIndex {
 
     /// Remove a Class node from the index, cleaning up all DAG entries and
     /// invalidating affected cache entries.
-    fn unregister_class(&mut self, id: NodeId) {
+    /// Its registered instances lose it as a type too.
+    pub(crate) fn unregister_class(&mut self, id: NodeId) {
+        if self.instance_types.values().any(|t| t.contains(&id)) {
+            Arc::make_mut(&mut self.instance_types).retain(|_, types| {
+                types.retain(|&c| c != id);
+                !types.is_empty()
+            });
+        }
         // Remove label mappings.
         if let Some(label) = self.labels.remove(&id) {
             self.label_to_id.remove(&label);

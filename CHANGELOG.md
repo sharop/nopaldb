@@ -104,6 +104,27 @@ grafo de prueba; sin ellas reformulaba tras un error de sintaxis.
   - **Dependencias:** `oxttl` 0.2.5 y `oxrdf` 0.3.5 (los pide `oxjsonld`);
     `oxjsonld` y `saphyr` solo con la feature.
 
+- **Reemplazar lo que dijo un documento RDF.** El import solo agrega:
+  reimportar un documento editado deja los literales y las relaciones que ya
+  no dice, el tipo viejo, y acumula nodos en blanco. Con
+  `RdfImportOptions::replace` (`Graph::import_turtle_with`,
+  `import_jsonld_with`, `import_yamlld_with`; en Python `replace=[...]` en
+  los tres imports) quien llama nombra los sujetos que el documento
+  reemplaza. A cada uno se le quita lo que un import le escribió y luego se
+  aplica el documento.
+  - **Se quita:** literales de claves del catálogo RDF, aristas salientes con
+    `iri` de predicado (tipos, `subClassOf`, relaciones; la taxonomía se
+    actualiza), los pares `disjointWith` y los nodos en blanco que solo él
+    alcanzaba.
+  - **Se queda:** el nodo, su id, las aristas que llegan a él, lo escrito
+    fuera de un import y la historia MVCC.
+  - **Borrar:** un documento vacío que nombra al sujeto lo borra, o lo deja
+    como placeholder si algo apunta a él. Un documento mal formado no quita
+    nada.
+  - El reporte suma `properties_removed`, `edges_removed` y `nodes_removed`.
+  - Sin procedencia por triple: un IRI con dos fuentes pierde las dos partes
+    al reemplazarlo.
+
 ### Fixed
 - **Un algoritmo sin valor para un nodo ya no pasa las comparaciones del
   `where`.** `where leiden(n, labels = ["M"]) < 5` dejaba pasar los nodos

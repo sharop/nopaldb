@@ -3859,8 +3859,23 @@ impl Graph {
         &self,
         turtle_source: &str,
     ) -> Result<crate::rdf_owl::importer::ImportReport> {
+        self.import_turtle_with(turtle_source, &Default::default()).await
+    }
+
+    /// [`Graph::import_turtle`] with options. With
+    /// [`RdfImportOptions::replace`](crate::rdf_owl::importer::RdfImportOptions::replace)
+    /// the document is the whole truth about the subjects it names: what an
+    /// earlier import wrote on them and the document no longer says is
+    /// removed, instead of kept.
+    #[cfg(feature = "owl-import")]
+    pub async fn import_turtle_with(
+        &self,
+        turtle_source: &str,
+        options: &crate::rdf_owl::importer::RdfImportOptions,
+    ) -> Result<crate::rdf_owl::importer::ImportReport> {
         let mut taxonomy = self.index_manager.get_or_create_taxonomy();
-        let report = crate::rdf_owl::importer::import_turtle(self, &mut taxonomy, turtle_source).await?;
+        let report =
+            crate::rdf_owl::importer::import_turtle_with(self, &mut taxonomy, turtle_source, options).await?;
         self.index_manager.set_taxonomy(taxonomy).await;
         Ok(report)
     }
@@ -3883,8 +3898,19 @@ impl Graph {
         source: &str,
         context: Option<&serde_json::Value>,
     ) -> Result<crate::rdf_owl::importer::ImportReport> {
+        self.import_jsonld_with(source, context, &Default::default()).await
+    }
+
+    /// [`Graph::import_jsonld`] with options (see [`Graph::import_turtle_with`]).
+    #[cfg(feature = "json-ld")]
+    pub async fn import_jsonld_with(
+        &self,
+        source: &str,
+        context: Option<&serde_json::Value>,
+        options: &crate::rdf_owl::importer::RdfImportOptions,
+    ) -> Result<crate::rdf_owl::importer::ImportReport> {
         let doc = crate::rdf_owl::jsonld::parse_jsonld(source, context)?;
-        self.import_parsed_rdf(&doc).await
+        self.import_parsed_rdf(&doc, options).await
     }
 
     /// Import a YAML-LD document (YAML 1.2 written as JSON-LD, such as the
@@ -3897,17 +3923,29 @@ impl Graph {
         source: &str,
         context: Option<&serde_json::Value>,
     ) -> Result<crate::rdf_owl::importer::ImportReport> {
+        self.import_yamlld_with(source, context, &Default::default()).await
+    }
+
+    /// [`Graph::import_yamlld`] with options (see [`Graph::import_turtle_with`]).
+    #[cfg(feature = "json-ld")]
+    pub async fn import_yamlld_with(
+        &self,
+        source: &str,
+        context: Option<&serde_json::Value>,
+        options: &crate::rdf_owl::importer::RdfImportOptions,
+    ) -> Result<crate::rdf_owl::importer::ImportReport> {
         let doc = crate::rdf_owl::jsonld::parse_yamlld(source, context)?;
-        self.import_parsed_rdf(&doc).await
+        self.import_parsed_rdf(&doc, options).await
     }
 
     #[cfg(feature = "json-ld")]
     async fn import_parsed_rdf(
         &self,
         doc: &crate::rdf_owl::importer::ParsedDocument,
+        options: &crate::rdf_owl::importer::RdfImportOptions,
     ) -> Result<crate::rdf_owl::importer::ImportReport> {
         let mut taxonomy = self.index_manager.get_or_create_taxonomy();
-        let report = crate::rdf_owl::importer::import_parsed(self, &mut taxonomy, doc).await?;
+        let report = crate::rdf_owl::importer::import_parsed(self, &mut taxonomy, doc, options).await?;
         self.index_manager.set_taxonomy(taxonomy).await;
         Ok(report)
     }

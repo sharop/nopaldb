@@ -3,7 +3,8 @@
 
 Guardia del puente RDF en la wheel: `import_turtle`, `export_turtle`,
 `export_owl_file` y `rdf_prefixes` existen, el export es fiel (`skipped`
-vacío) y re-importarlo en una base limpia reproduce los mismos conteos.
+vacío), re-importarlo en una base limpia reproduce los mismos conteos y
+`replace` quita lo que un documento editado ya no dice.
 Dominio ficticio (recetario). Se ejecuta en CI (job python-stubs) tras
 `maturin develop`.
 """
@@ -53,6 +54,17 @@ def main() -> None:
         assert again["instances_added"] == imported["instances_added"], (again, imported)
         assert again["edges_created"] == imported["edges_created"], (again, imported)
         assert again["warnings"] == [], again
+
+        # Editar y reemplazar: sin `replace` el import solo agrega; con él,
+        # lo que el documento ya no dice (la temperatura, la arista) se va.
+        cafe = "http://cocina.example/café_de_olla"
+        edited = TTL.replace(' ; :temperatura "85"^^xsd:integer ; :acompaña :pan', "")
+        report = h.import_turtle(edited, replace=[cafe])
+        assert report["properties_removed"] == 2 and report["edges_removed"] == 2, report
+        _, out = h.export_turtle()
+        assert out["edges"] == 0, out
+        gone = h.import_turtle("", replace=["http://cocina.example/pan"])
+        assert gone["nodes_removed"] == 1, gone
         h.close()
     print("turtle round trip OK")
 
