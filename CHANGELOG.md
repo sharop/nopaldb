@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.13] - unreleased
+## [0.11.13] - 2026-12-05
 
 ### Fixed
 - **Un índice es su etiqueta, su propiedad y su tipo (#474).** El nombre
