@@ -173,6 +173,34 @@ graph.describe_index("Persona_email")["unique"]        # True
 
 ---
 
+## Index names / Nombres de índice
+
+An index is `(label, property, type)`. One property can carry an equality
+index (hash or btree) and a full-text one; equality lookups (`find_nodes_indexed`,
+NQL `=` and `in`) use the hash, else the btree, and `search_hybrid` / `hybrid()`
+use the full-text one. Every write keeps all of them up to date.
+
+The name is a handle for `drop_index`, `describe_index` and `list_indexes`,
+returned by `create_index`:
+
+| Situation | Name |
+|---|---|
+| first index on `Doc.title` | `Doc_title` |
+| another type on `Doc.title` | `Doc_title_fulltext` (`_hash`, `_btree`) |
+| that name already taken (`Doc(title_fulltext)`, or `Doc_a(b)` vs `Doc(a_b)`) | `…_2`, `_3`, … |
+
+Until 0.11.13 the name was the identity: a second index on a property failed
+with `already exists`, and `Doc_a(b)` blocked `Doc(a_b)`. A base from an
+earlier version opens with its names unchanged; nothing is reindexed.
+
+**Downgrading:** `metadata.bin` keeps its format, so 0.11.12 and earlier open a
+base with two indexes on one property, list both and rebuild both from the
+nodes, but their writes reach only the one named `Label_property`: the other
+misses them until the base is opened again. Drop the extra index before
+downgrading if the older version will write.
+
+---
+
 ## API Reference / Referencia de API
 
 ### Creating Indexes / Crear Índices

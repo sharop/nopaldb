@@ -6704,7 +6704,7 @@ impl<'a> Executor<'a> {
                         out.push_str(&format!(
                             "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {property} = {}\n  \
                              Reason: el índice {name} es de tipo {ty:?} y no sirve para igualdad \
-                             (la consulta falla y la ejecución cae a scan).\n",
+                             (la igualdad no lo usa y recorre la etiqueta).\n",
                             value.to_display_string()
                         ));
                     }

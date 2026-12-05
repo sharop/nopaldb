@@ -1257,6 +1257,12 @@ impl PyGraph {
     ///     'Nota_cuerpo'
     ///     >>> graph.create_index("Persona", "email", unique=True)
     ///     'Persona_email'
+    ///     >>> graph.create_index("Nota", "cuerpo", "hash")    # equality next to the full-text
+    ///     'Nota_cuerpo_hash'
+    ///
+    /// An index is (label, property, type): a property can carry an
+    /// equality and a full-text index. The returned name is the handle for
+    /// `drop_index`; the first index of a property is `Label_property`.
     #[pyo3(signature = (label, property, index_type="hash", analyzer=None, unique=false))]
     fn create_index(
         &self,

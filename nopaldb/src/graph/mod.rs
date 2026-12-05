@@ -836,14 +836,16 @@ impl Graph {
     /// transaccional poblaba solo la primera — un nodo creado por `tx`,
     /// `upsert_node` o NQL `CREATE` era invisible al full-text hasta reabrir
     /// la base.
+    ///
+    /// Una propiedad puede tener varios índices (igualdad y full-text, #474):
+    /// la escritura alcanza a todos, o uno queda desactualizado sin error.
     async fn apply_index_node_properties(&self, node: &Node) -> Result<()> {
         for (key, value) in &node.properties {
             self.storage.save_property_index(key, value, node.id).await?;
-
-            if let Some(index_name) = self.index_manager.find_index(&node.label, key).await {
-                self.index_manager
-                    .insert(&index_name, value.clone(), node.id)
-                    .await?;
+        }
+        for (index_name, property) in self.index_manager.maintained_for_label(&node.label).await {
+            if let Some(value) = node.properties.get(&property) {
+                self.index_manager.insert(&index_name, value.clone(), node.id).await?;
             }
         }
         Ok(())
@@ -998,19 +1000,21 @@ impl Graph {
     where
         I: IntoIterator<Item = (&'a String, &'a PropertyValue)>,
     {
+        // Todos los índices de la propiedad, no uno (#474).
+        let maintained = self.index_manager.maintained_for_label(label).await;
         for (key, value) in entries {
             self.storage
                 .remove_from_property_index(key, value, node_id)
                 .await?;
 
-            if let Some(index_name) = self.index_manager.find_index(label, key).await {
+            for (index_name, _) in maintained.iter().filter(|(_, property)| property == key) {
                 match incoming {
                     Some(node) => {
                         self.index_manager
-                            .remove_overwritten(&index_name, value, node.properties.get(key), node_id)
+                            .remove_overwritten(index_name, value, node.properties.get(key), node_id)
                             .await?
                     }
-                    None => self.index_manager.remove(&index_name, value, node_id).await?,
+                    None => self.index_manager.remove(index_name, value, node_id).await?,
                 }
             }
         }
@@ -5167,11 +5171,10 @@ impl Graph {
         self.index_manager.describe_index(index_name).await
     }
 
-    /// Presencia y tipo del índice que la EJECUCIÓN usaría para una igualdad
-    /// `{label}.{property}`. Consulta el mapa REAL de índices (`find_index`),
-    /// no solo la metadata — son mapas distintos y pueden divergir (p. ej.
-    /// `set_taxonomy` puebla índices sin metadata) — para que lo que EXPLAIN
-    /// reporta salga de la misma fuente que `find_nodes_indexed`.
+    /// El índice de `{label}.{property}` que EXPLAIN reporta para una
+    /// igualdad: el de igualdad (hash o btree) que usa `find_nodes_indexed`,
+    /// y si no hay, el full-text, para que el plan diga por qué no sirve en
+    /// vez de "no existe índice".
     pub(crate) async fn equality_index_info(
         &self,
         label: &str,
@@ -5192,8 +5195,9 @@ impl Graph {
         property: &str,
         value: PropertyValue,
     ) -> Result<Vec<Node>> {
-        // Intentar usar índice
-        if let Some(index_name) = self.index_manager.find_index(label, property).await {
+        // Un índice de igualdad (hash o btree); un full-text no responde a
+        // `Equals` y antes hacía fallar la llamada en vez de caer al scan (#474).
+        if let Some(index_name) = self.index_manager.find_equality_index(label, property).await {
             log::debug!("🚀 Using index: {}", index_name);
             let node_ids = self.index_manager
                 .query(&index_name, &IndexQuery::Equals(value))
@@ -5228,7 +5232,7 @@ impl Graph {
         property: &str,
         values: &[PropertyValue],
     ) -> Result<Vec<Node>> {
-        if let Some(index_name) = self.index_manager.find_index(label, property).await {
+        if let Some(index_name) = self.index_manager.find_equality_index(label, property).await {
             let mut seen: HashSet<NodeId> = HashSet::new();
             let mut ids: Vec<NodeId> = Vec::new();
             for value in values {

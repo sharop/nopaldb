@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Un índice es su etiqueta, su propiedad y su tipo (#474).** El nombre
+  `<Label>_<propiedad>` era también la identidad del índice, y eso traía
+  tres problemas:
+  - una propiedad no admitía un índice de igualdad y uno full-text: el
+    segundo fallaba con `already exists`;
+  - `Doc_a(b)` bloqueaba a `Doc(a_b)`, porque los dos se llamaban `Doc_a_b`;
+  - las escrituras mantenían un solo índice por propiedad.
+  - **Ahora:** la igualdad (`find_nodes_indexed`, `=` e `in` en NQL) usa el
+    índice hash, o si no hay, el btree. `search_hybrid` y `hybrid()` usan el
+    full-text. Cada escritura (alta, sobrescritura y borrado) llega a todos
+    los índices de la propiedad.
+  - **Nombres:** el primer índice de una propiedad sigue llamándose
+    `Label_propiedad`. Los siguientes llevan el tipo (`Doc_title_fulltext`),
+    y si ese nombre ya está tomado, `_2`, `_3`, … `create_index` devuelve el
+    nombre, y `drop index` borra solo ese índice, con su directorio
+    full-text.
+  - **Búsqueda tipada:** `IndexManager::find_equality_index` y
+    `find_fulltext_index` buscan por tipo. `find_index` devuelve el de
+    igualdad y, si no hay, el full-text.
+  - **Antes:** `find_nodes_indexed` con un índice full-text como único
+    índice fallaba con `Full-text index only supports full-text queries`.
+    Ahora recorre la etiqueta.
+  - **Compatibilidad:** `metadata.bin` no cambia de formato, y una base
+    anterior abre con sus nombres sin reindexar.
+  - **Volver a una versión anterior:** 0.11.12 y anteriores abren una base
+    con dos índices en una propiedad, pero sus escrituras solo llegan al que
+    se llama `Label_propiedad`. El otro las pierde hasta la siguiente
+    apertura (ver `docs/INDEXING_DOCS.MD`).
+
 ## [0.11.12] - unreleased
 
 ### Added

@@ -38,6 +38,19 @@ pub enum IndexType {
     Taxonomy,
 }
 
+impl IndexType {
+    /// The lowercase word NQL uses for the type, also the suffix of an
+    /// index name that `<Label>_<property>` alone would repeat.
+    pub fn suffix(&self) -> &'static str {
+        match self {
+            IndexType::Hash => "hash",
+            IndexType::BTree => "btree",
+            IndexType::FullText => "fulltext",
+            IndexType::Taxonomy => "taxonomy",
+        }
+    }
+}
+
 /// Index query operations
 #[derive(Debug, Clone)]
 pub enum IndexQuery {
@@ -503,19 +516,29 @@ impl IndexManager {
         index_type: IndexType,
         options: IndexOptions,
     ) -> Result<String> {
-        let index_name = format!("{}_{}", label, property);
-
         if options.analyzer.is_some() && index_type != IndexType::FullText {
             return Err(crate::error::NopalError::index_error(format!(
-                "Index {}: an analyzer only applies to full-text indexes, not {:?}",
-                index_name, index_type
+                "Index on {}.{}: an analyzer only applies to full-text indexes, not {:?}",
+                label, property, index_type
             )));
         }
 
-        // Check if index already exists
+        // An index is (label, property, type); the name is only a handle.
+        let existing_name = self
+            .metadata
+            .read()
+            .await
+            .values()
+            .find(|m| m.label == label && m.property == property && m.index_type == index_type)
+            .map(|m| m.name.clone());
+        let index_name = match &existing_name {
+            Some(name) => name.clone(),
+            None => self.free_name(label, property, &index_type).await,
+        };
+
         let indexes = self.indexes.read().await;
-        if let Some(existing) = indexes.get(&index_name) {
-            let hint = match existing.fulltext_analyzer() {
+        if existing_name.is_some() {
+            let hint = match indexes.get(&index_name).and_then(|i| i.fulltext_analyzer()) {
                 Some(_) => format!(
                     "; to change its analyzer, `drop index {}` and create it again (the tokens on disk \
                      were produced by the current analyzer, so there is no in-place change)",
@@ -523,9 +546,10 @@ impl IndexManager {
                 ),
                 None => String::new(),
             };
-            return Err(crate::error::NopalError::index_error(
-                format!("Index {} already exists{}", index_name, hint)
-            ));
+            return Err(crate::error::NopalError::index_error(format!(
+                "Index {} already exists ({:?} on {}.{}){}",
+                index_name, index_type, label, property, hint
+            )));
         }
         drop(indexes);
 
@@ -583,6 +607,18 @@ impl IndexManager {
 
         let mut indexes = self.indexes.write().await;
         let mut meta = self.metadata.write().await;
+        // Another create between `free_name` and here took the name or the
+        // same (label, property, type).
+        if indexes.contains_key(&index_name)
+            || meta.values().any(|m| {
+                m.name == index_name
+                    || (m.label == label && m.property == property && m.index_type == index_type)
+            })
+        {
+            return Err(crate::error::NopalError::index_error(format!(
+                "Index {index_name} was created concurrently; retry"
+            )));
+        }
 
         indexes.insert(index_name.clone(), index);
         meta.insert(index_name.clone(), metadata.clone());
@@ -947,15 +983,82 @@ impl IndexManager {
         metadata.values().cloned().collect()
     }
 
-    /// Get index for property (if exists)
-    pub async fn find_index(&self, label: &str, property: &str) -> Option<String> {
-        let index_name = format!("{}_{}", label, property);
+    /// The name for a new index on `label.property`: `<Label>_<property>`
+    /// when it is free, else `<Label>_<property>_<type>` (`Doc_title_fulltext`),
+    /// else that with `_2`, `_3`, … The name is a handle for `drop index` and
+    /// `list_indexes`, not the identity: two labels can spell the same
+    /// `Label_property` (`Doc_a.b` and `Doc.a_b`), and since 0.11.13 one
+    /// property can carry an equality and a full-text index. Indexes are
+    /// found by `(label, property, type)` ([`Self::find_equality_index`],
+    /// [`Self::find_fulltext_index`]), never by rebuilding a name.
+    ///
+    /// Not a separator that cannot appear in an identifier: an existing
+    /// base keeps its `Label_property` names, `drop index` takes a bare
+    /// identifier, and the full-text directory is `fulltext_<name>`.
+    async fn free_name(&self, label: &str, property: &str, index_type: &IndexType) -> String {
         let indexes = self.indexes.read().await;
-        if indexes.contains_key(&index_name) {
-            Some(index_name)
-        } else {
-            None
+        let metadata = self.metadata.read().await;
+        let taken = |n: &str| indexes.contains_key(n) || metadata.contains_key(n);
+        let base = format!("{label}_{property}");
+        if !taken(&base) {
+            return base;
         }
+        let typed = format!("{base}_{}", index_type.suffix());
+        if !taken(&typed) {
+            return typed;
+        }
+        (2..).map(|i| format!("{typed}_{i}")).find(|n| !taken(n)).expect("an unbounded range has a free name")
+    }
+
+    /// The index on `label.property` and its type, `(label, property, type)`
+    /// being an index's identity: the equality index if there is one, else
+    /// the full-text one. `None` without either. A taxonomy index is not
+    /// returned: its "property" is an edge type.
+    ///
+    /// Until 0.11.12 this rebuilt the name `<Label>_<property>` and returned
+    /// whatever index had it, so a full-text index came back to callers that
+    /// meant equality, and `Doc_a.b` answered for `Doc.a_b`. Prefer
+    /// [`Self::find_equality_index`] or [`Self::find_fulltext_index`].
+    pub async fn find_index(&self, label: &str, property: &str) -> Option<String> {
+        match self.find_equality_index(label, property).await {
+            Some(name) => Some(name),
+            None => self.find_fulltext_index(label, property).await,
+        }
+    }
+
+    /// The index an equality on `label.property` uses: hash, else btree.
+    pub async fn find_equality_index(&self, label: &str, property: &str) -> Option<String> {
+        let metadata = self.metadata.read().await;
+        [IndexType::Hash, IndexType::BTree].iter().find_map(|ty| {
+            metadata
+                .values()
+                .find(|m| m.label == label && m.property == property && &m.index_type == ty)
+                .map(|m| m.name.clone())
+        })
+    }
+
+    /// The full-text index on `label.property`, if any.
+    pub async fn find_fulltext_index(&self, label: &str, property: &str) -> Option<String> {
+        let metadata = self.metadata.read().await;
+        metadata
+            .values()
+            .find(|m| m.label == label && m.property == property && m.index_type == IndexType::FullText)
+            .map(|m| m.name.clone())
+    }
+
+    /// Every index a write to a node of `label` keeps up to date, as
+    /// `(name, property)`: all of them but taxonomies, which follow edges.
+    /// A property can have several (an equality and a full-text index), and
+    /// each must see every write, or one goes stale without an error.
+    pub(crate) async fn maintained_for_label(&self, label: &str) -> Vec<(String, String)> {
+        let metadata = self.metadata.read().await;
+        let mut out: Vec<(String, String)> = metadata
+            .values()
+            .filter(|m| m.label == label && m.index_type != IndexType::Taxonomy)
+            .map(|m| (m.name.clone(), m.property.clone()))
+            .collect();
+        out.sort();
+        out
     }
 
     /// Return a cloned snapshot of the first [`TaxonomyIndex`] found, for
