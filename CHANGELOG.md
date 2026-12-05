@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     se llama `Label_propiedad`. El otro las pierde hasta la siguiente
     apertura (ver `docs/INDEXING_DOCS.MD`).
 
-## [0.11.12] - unreleased
+## [0.11.12] - 2026-12-05
 
 ### Added
 - **Huecos estructurales de Burt: `constraint(n)` y `effective_size(n)`.**
