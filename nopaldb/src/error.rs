@@ -148,6 +148,13 @@ pub enum NopalError {
     #[error("RDF parse error: {0}")]
     RdfParseError(String),
 
+    /// Un documento JSON-LD o YAML-LD pide un `@context` remoto (el IRI va
+    /// en el error). El núcleo nunca descarga nada: quien llama compone el
+    /// contexto y lo pasa en línea. Variante propia para que se distinga de
+    /// un archivo roto sin leer el mensaje.
+    #[error("JSON-LD remote context not loaded (no network): {0}")]
+    RdfRemoteContext(String),
+
     /// Error al ejecutar query NQL
     #[error("Query execution error: {0}")]
     QueryExecutionError(String),

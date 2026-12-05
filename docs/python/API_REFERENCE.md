@@ -452,7 +452,7 @@ loading and the result classes. Everything else has a one-line entry in the
 | Communities | `leiden`, `leiden_hierarchy`, `materialize_communities`, `community_members`, `upsert_community_report`, `stale_reports` | [GraphRAG](../GRAPHRAG.md) |
 | Schema | `get_schema`, `get_labels`, `get_edge_types`, `get_label_properties`, … | [Schema inspection](SCHEMA_INSPECTION.md) |
 | Whole-graph export | `export_graph`, `nopaldb.networkx.to_networkx` | [NetworkX](NETWORKX.md) |
-| Semantic | `import_turtle`, `export_turtle`, `validate_shapes`, `nopaldb.ELReasoner` | [API cheat sheet](API_CHEATSHEET.md) |
+| Semantic | `import_turtle`, `import_jsonld`, `import_yamlld`, `export_turtle`, `validate_shapes`, `nopaldb.ELReasoner` | [API cheat sheet](API_CHEATSHEET.md) |
 
 ---
 

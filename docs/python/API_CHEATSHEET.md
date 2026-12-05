@@ -88,6 +88,17 @@ g = nopaldb.Graph.open("./data")
 | `bulk_loader(batch_size: int) -> "BulkLoader"` | Batched loader for large ingestions. |
 | `storage_engine() -> str` | Which engine the open database uses. |
 
+## RDF bridge
+
+Text in, never a path. Same import (identity by IRI, idempotent, same report) for the three syntaxes.
+
+| method | what it does |
+|---|---|
+| `import_turtle(ttl_source: str) -> dict` | Turtle → classes, `subClassOf`, individuals, edges, typed properties. |
+| `import_jsonld(source: str, context=None) -> dict` | JSON-LD; `context` (dict, list or JSON text) is the caller's composed context, applied before the document's. No network: a remote context is an error. Feature `json-ld`. |
+| `import_yamlld(source: str, context=None) -> dict` | YAML-LD (such as a markdown frontmatter), as `import_jsonld`. Unquoted `80` / `true` are number / boolean. |
+| `export_turtle() -> tuple[str, dict]` | The RDF part of the graph as Turtle; `report["skipped"] == []` means faithful. |
+
 ## Ontology reasoning (`nopaldb.ELReasoner`)
 
 Methods of `ELReasoner`, not of `Graph`. Ids are class UUID strings; ⊥ is `ELReasoner.NOTHING`.

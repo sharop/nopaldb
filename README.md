@@ -69,7 +69,7 @@ This repository contains the **engine** (Rust library + Python wrapper), license
 
 #### Semantic Layer 🧬
 - ✅ **OWL-EL Reasoner** - CR1 (transitivity) + CR2 (conjunction) + CR3 (existential)
-- ✅ **Turtle Import/Export** - RDF/OWL ontology files
+- ✅ **Turtle Import/Export** - RDF/OWL ontology files; JSON-LD and YAML-LD import (`json-ld`)
 - ✅ **NQL Ontology Predicates** - `instanceOf()`, `subClassOf()`
 - 🧪 **Hypergraph (experimental)** - The `EdgeTarget` type (hyperedges, n-ary roles) is defined behind the `hypergraph` feature but not yet wired into edges: `Edge.target` is still a single node
 
@@ -260,6 +260,7 @@ nopaldb = { version = "0.11", features = ["core"] }        # analytics + ML + al
 nopaldb = { version = "0.11", features = ["semantic"] }     # + OWL reasoner + SHACL
 nopaldb = { version = "0.11", features = ["full"] }         # complete feature set (includes full-isolation)
 nopaldb = { version = "0.11", features = ["full", "cypher"] } # + read-only Cypher, translated to NQL (docs/CYPHER.md)
+nopaldb = { version = "0.11", features = ["full", "json-ld"] } # + JSON-LD / YAML-LD import next to Turtle
 ```
 
 #### Python
@@ -506,7 +507,7 @@ Este repositorio contiene el **motor** (librería Rust + wrapper Python), con li
 
 #### Capa Semántica 🧬
 - ✅ **Reasoner OWL-EL** - CR1 (transitividad) + CR2 (conjunción) + CR3 (existencial)
-- ✅ **Import/Export Turtle** - Archivos de ontología RDF/OWL
+- ✅ **Import/Export Turtle** - Archivos de ontología RDF/OWL; import de JSON-LD y YAML-LD (`json-ld`)
 - ✅ **Predicados de Ontología en NQL** - `instanceOf()`, `subClassOf()`
 - 🧪 **Hipergrafos (experimental)** - El tipo `EdgeTarget` (hiperaristas, roles n-arios) está definido tras la feature `hypergraph`, pero aún no está conectado a las aristas: `Edge.target` sigue siendo un solo nodo
 
@@ -595,6 +596,7 @@ nopaldb = { version = "0.11", features = ["core"] }        # analytics + ML + al
 nopaldb = { version = "0.11", features = ["semantic"] }     # + reasoner OWL + SHACL
 nopaldb = { version = "0.11", features = ["full"] }         # conjunto completo (incluye full-isolation)
 nopaldb = { version = "0.11", features = ["full", "cypher"] } # + Cypher de solo lectura, traducido a NQL (docs/es/CYPHER.md)
+nopaldb = { version = "0.11", features = ["full", "json-ld"] } # + import de JSON-LD / YAML-LD junto a Turtle
 ```
 
 #### Python

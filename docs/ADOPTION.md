@@ -177,6 +177,13 @@ assumed — a missing `@prefix :`, a class used without being declared, a
 label it had to qualify, nodes left by an import made before 0.5.10 — comes
 back in `ImportReport.warnings`; empty means the file was taken as written.
 
+**JSON-LD and YAML-LD** (feature `json-ld`): `import_jsonld` and
+`import_yamlld` parse into the same triples and run the same import, so all
+of the above holds. The JSON-LD context is passed in by the caller, already
+composed; nothing is fetched (a remote `@context` is an error), a named graph
+is an error, and a key JSON-LD drops for lack of a term or `@vocab` is named
+in `warnings`.
+
 **In NQL:** `instanceOf(n, "C")` reads those `instanceOf` edges, so every
 type of a node counts, and the class can be named by label, `prefix:Local`
 or full IRI (`"flora:Rosa"`, `"http://…#Rosa"`); see the NQL reference.
