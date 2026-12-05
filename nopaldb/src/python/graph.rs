@@ -2052,10 +2052,19 @@ impl PyGraph {
     ///
     /// Args:
     ///     ttl_source (str): Contenido Turtle como string.
+    ///     replace (list[str] | None): IRIs de los sujetos que este documento
+    ///         reemplaza. Sin él el import solo agrega: lo que el documento ya
+    ///         no dice se queda. Con él, a esos sujetos se les quita lo que un
+    ///         import les escribió (literales, aristas salientes, nodos en
+    ///         blanco propios) antes de aplicar el documento; el nodo, su id y
+    ///         las aristas que llegan a él se quedan. Un documento vacío con
+    ///         `replace=[iri]` borra el sujeto, o lo deja como placeholder si
+    ///         algo apunta a él. También en `import_jsonld` / `import_yamlld`.
     ///
     /// Returns:
     ///     dict: {classes_added, subclass_edges_added, disjoint_pairs_added, instances_added,
-    ///           edges_created, placeholders_created, triples_skipped, warnings}.
+    ///           edges_created, placeholders_created, triples_skipped, warnings,
+    ///           properties_removed, edges_removed, nodes_removed}.
     ///     `disjoint_pairs_added` cuenta las aristas `disjointWith` (una por par de clases
     ///     de `owl:disjointWith` u `owl:AllDisjointClasses`), que `ELReasoner.from_graph` lee.
     ///     `triples_skipped` cuenta solo los triples que no dejaron nada en el grafo
@@ -2065,12 +2074,19 @@ impl PyGraph {
     /// Requires:
     ///     Wheel compilado con `--features python-owl` (incluido en el tier `semantic`).
     #[cfg(feature = "python-owl")]
-    fn import_turtle(&self, py: Python<'_>, ttl_source: &str) -> PyResult<Py<pyo3::types::PyDict>> {
+    #[pyo3(signature = (ttl_source, replace=None))]
+    fn import_turtle(
+        &self,
+        py: Python<'_>,
+        ttl_source: &str,
+        replace: Option<Vec<String>>,
+    ) -> PyResult<Py<pyo3::types::PyDict>> {
         let graph = self.graph()?;
         let source = ttl_source.to_string();
-        let report = to_py_result(
-            crate::python::runtime::block_on(py, async move { graph.import_turtle(&source).await })
-        )?;
+        let options = crate::rdf_owl::importer::RdfImportOptions::replacing(replace.unwrap_or_default());
+        let report = to_py_result(crate::python::runtime::block_on(py, async move {
+            graph.import_turtle_with(&source, &options).await
+        }))?;
         import_report_to_dict(py, &report)
     }
 
@@ -2092,18 +2108,20 @@ impl PyGraph {
     /// Requires:
     ///     Wheel compilado con `--features python-jsonld` (incluido en `python-full`).
     #[cfg(feature = "python-jsonld")]
-    #[pyo3(signature = (source, context=None))]
+    #[pyo3(signature = (source, context=None, replace=None))]
     fn import_jsonld(
         &self,
         py: Python<'_>,
         source: &str,
         context: Option<&Bound<'_, PyAny>>,
+        replace: Option<Vec<String>>,
     ) -> PyResult<Py<pyo3::types::PyDict>> {
         let graph = self.graph()?;
         let source = source.to_string();
         let context = jsonld_context(py, context)?;
+        let options = crate::rdf_owl::importer::RdfImportOptions::replacing(replace.unwrap_or_default());
         let report = to_py_result(crate::python::runtime::block_on(py, async move {
-            graph.import_jsonld(&source, context.as_ref()).await
+            graph.import_jsonld_with(&source, context.as_ref(), &options).await
         }))?;
         import_report_to_dict(py, &report)
     }
@@ -2116,18 +2134,20 @@ impl PyGraph {
     /// Requires:
     ///     Wheel compilado con `--features python-jsonld` (incluido en `python-full`).
     #[cfg(feature = "python-jsonld")]
-    #[pyo3(signature = (source, context=None))]
+    #[pyo3(signature = (source, context=None, replace=None))]
     fn import_yamlld(
         &self,
         py: Python<'_>,
         source: &str,
         context: Option<&Bound<'_, PyAny>>,
+        replace: Option<Vec<String>>,
     ) -> PyResult<Py<pyo3::types::PyDict>> {
         let graph = self.graph()?;
         let source = source.to_string();
         let context = jsonld_context(py, context)?;
+        let options = crate::rdf_owl::importer::RdfImportOptions::replacing(replace.unwrap_or_default());
         let report = to_py_result(crate::python::runtime::block_on(py, async move {
-            graph.import_yamlld(&source, context.as_ref()).await
+            graph.import_yamlld_with(&source, context.as_ref(), &options).await
         }))?;
         import_report_to_dict(py, &report)
     }
@@ -2918,6 +2938,9 @@ fn import_report_to_dict(
     dict.set_item("edges_created",        report.edges_created)?;
     dict.set_item("placeholders_created", report.placeholders_created)?;
     dict.set_item("warnings",             report.warnings.clone())?;
+    dict.set_item("properties_removed",   report.properties_removed)?;
+    dict.set_item("edges_removed",        report.edges_removed)?;
+    dict.set_item("nodes_removed",        report.nodes_removed)?;
     Ok(dict.into())
 }
 

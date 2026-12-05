@@ -142,6 +142,58 @@ pub struct ImportReport {
     /// an import made before IRIs were kept. Empty means the document was
     /// taken exactly as written.
     pub warnings: Vec<String>,
+    /// Literal properties removed from the subjects named in
+    /// [`RdfImportOptions::replace`] before the document was applied.
+    pub properties_removed: usize,
+    /// Imported edges removed from those subjects (outgoing ones, plus the
+    /// `disjointWith` pairs they take part in).
+    pub edges_removed: usize,
+    /// Nodes deleted by a replacement: blank nodes only a replaced subject
+    /// reached, and replaced subjects the document no longer describes and
+    /// nothing points at.
+    pub nodes_removed: usize,
+}
+
+/// Options of an RDF import ([`import_turtle_with`], and the JSON-LD and
+/// YAML-LD imports with the `json-ld` feature).
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct RdfImportOptions {
+    /// Subjects (absolute IRIs) this document **replaces**.
+    ///
+    /// The import is additive by default: a re-import overwrites the literals
+    /// a document still states but keeps the ones it dropped, and never removes
+    /// an edge. To make a document the whole truth about some subjects, name
+    /// them here. After the document parses (a malformed one changes nothing),
+    /// each named subject loses what an import wrote on it: its literal
+    /// properties (the keys in [`Graph::rdf_properties`], plus `rdfs_label` /
+    /// `rdfs_comment`), its outgoing edges that carry a predicate `iri`
+    /// (types, `subClassOf`, relations), the `disjointWith` pairs it is in,
+    /// and the blank nodes only it reached. Then the document is applied.
+    ///
+    /// What stays: the node itself, its id, its `iri`, the edges other nodes
+    /// point at it with, properties and edges added outside an import, and the
+    /// MVCC history. A named subject the document no longer describes becomes
+    /// a placeholder, or is deleted when nothing points at it (that is how a
+    /// deletion is written: an empty document naming the subject).
+    ///
+    /// The caller names the subjects, rather than "whatever the document
+    /// describes", because a deletion describes nothing and because a nested
+    /// node with its own `@id` must not wipe another document's subject. A
+    /// subject that receives triples from two documents loses both parts when
+    /// either replaces it: the graph keeps no per-triple provenance.
+    pub replace: Vec<String>,
+}
+
+impl RdfImportOptions {
+    /// Options that replace the subjects `iris` (see [`Self::replace`]).
+    pub fn replacing<I, S>(iris: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self { replace: iris.into_iter().map(Into::into).collect() }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -503,6 +555,9 @@ struct Import<'a> {
     property_keys: HashMap<String, String>,
     /// Keys this import added to the catalog, written back at the end.
     claimed_properties: BTreeMap<String, String>,
+    /// Nodes named in [`RdfImportOptions::replace`]: retyping one of them is
+    /// a change, not a new instance, so it is not counted in `instances_added`.
+    replaced: HashSet<NodeId>,
 }
 
 impl Import<'_> {
@@ -673,7 +728,9 @@ impl Import<'_> {
                 if node.properties.remove(PROP_PLACEHOLDER).is_some() {
                     node.label = class.to_string();
                     self.graph.add_node(node).await?;
-                    self.report.instances_added += 1;
+                    if !self.replaced.contains(&id) {
+                        self.report.instances_added += 1;
+                    }
                 }
             }
             return Ok(id);
@@ -720,6 +777,99 @@ impl Import<'_> {
         self.graph.add_edge(edge).await?;
         Ok(true)
     }
+
+    /// Remove what an import wrote on the subject `iri` (see
+    /// [`RdfImportOptions::replace`]). Returns its node id, if it exists.
+    async fn retract(&mut self, iri: &str) -> Result<Option<NodeId>> {
+        let Some(id) = self.lookup(iri).await? else { return Ok(None) };
+        self.replaced.insert(id);
+
+        let mut node = self.graph.get_node(id).await?;
+        let imported: Vec<String> = node
+            .properties
+            .keys()
+            .filter(|k| {
+                self.property_owner.contains_key(k.as_str())
+                    || k.as_str() == PROP_RDFS_LABEL
+                    || k.as_str() == PROP_RDFS_COMMENT
+            })
+            .cloned()
+            .collect();
+        let mut changed = !imported.is_empty();
+        for k in &imported {
+            node.properties.remove(k);
+        }
+        self.report.properties_removed += imported.len();
+        // An individual is a placeholder until the document types it again;
+        // `ensure_individual` then relabels it with its (possibly new) type.
+        if node.kind != NodeKind::Class && !node.properties.contains_key(PROP_PLACEHOLDER) {
+            node.properties.insert(PROP_PLACEHOLDER.into(), PropertyValue::Bool(true));
+            changed = true;
+        }
+        if changed {
+            self.graph.add_node(node).await?;
+        }
+
+        let mut blanks = Vec::new();
+        let outgoing = self.graph.get_outgoing_edges(id).await?;
+        let disjoint_in = self.graph.get_incoming_edges(id).await?.into_iter().filter(|e| e.edge_type == EDGE_DISJOINT_WITH);
+        for e in outgoing.into_iter().chain(disjoint_in) {
+            if !e.properties.contains_key(PROP_IRI) {
+                continue; // not written by an import
+            }
+            self.graph.delete_edge(e.id).await?;
+            self.report.edges_removed += 1;
+            match e.edge_type.as_str() {
+                EDGE_SUBCLASS_OF => self.taxonomy.remove_subclass(e.target, e.source)?,
+                EDGE_INSTANCE_OF => self.taxonomy.unregister_instance(e.source, e.target),
+                _ => {}
+            }
+            if e.source == id {
+                blanks.push(e.target);
+            }
+        }
+        self.drop_orphan_blanks(blanks).await?;
+        Ok(Some(id))
+    }
+
+    /// Delete the blank nodes in `candidates` that nothing points at any more,
+    /// and, through them, the blank nodes only they reached.
+    async fn drop_orphan_blanks(&mut self, mut candidates: Vec<NodeId>) -> Result<()> {
+        while let Some(b) = candidates.pop() {
+            let Ok(node) = self.graph.get_node(b).await else { continue };
+            let Some(PropertyValue::String(biri)) = node.properties.get(PROP_IRI) else { continue };
+            if !biri.starts_with("_:") || !self.graph.get_incoming_edges(b).await?.is_empty() {
+                continue;
+            }
+            candidates.extend(self.graph.get_outgoing_edges(b).await?.into_iter().map(|e| e.target));
+            self.nodes.remove(biri.as_str());
+            self.graph.delete_node(b).await?;
+            self.report.nodes_removed += 1;
+        }
+        Ok(())
+    }
+
+    /// After the passes: a replaced subject the document left empty is
+    /// deleted when nothing points at it; otherwise it stays (as the
+    /// placeholder `retract` made it), so the edges into it remain valid.
+    async fn drop_if_orphan(&mut self, id: NodeId, iri: &str) -> Result<()> {
+        let Ok(node) = self.graph.get_node(id).await else { return Ok(()) };
+        let only_identity = node.properties.keys().all(|k| k == PROP_IRI || k == PROP_PLACEHOLDER);
+        let is_placeholder = node.kind == NodeKind::Class || node.properties.contains_key(PROP_PLACEHOLDER);
+        if !only_identity || !is_placeholder {
+            return Ok(());
+        }
+        if !self.graph.get_outgoing_edges(id).await?.is_empty() || !self.graph.get_incoming_edges(id).await?.is_empty() {
+            return Ok(());
+        }
+        if node.kind == NodeKind::Class {
+            self.taxonomy.unregister_class(id);
+        }
+        self.nodes.remove(iri);
+        self.graph.delete_node(id).await?;
+        self.report.nodes_removed += 1;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -743,9 +893,19 @@ pub async fn import_turtle(
     taxonomy: &mut TaxonomyIndex,
     source: &str,
 ) -> Result<ImportReport> {
+    import_turtle_with(graph, taxonomy, source, &RdfImportOptions::default()).await
+}
+
+/// [`import_turtle`] with options: see [`RdfImportOptions`].
+pub async fn import_turtle_with(
+    graph: &Graph,
+    taxonomy: &mut TaxonomyIndex,
+    source: &str,
+    options: &RdfImportOptions,
+) -> Result<ImportReport> {
     // Step 1 — parse. Fails here, before any write, on malformed input.
     let doc = parse_turtle(source)?;
-    import_parsed(graph, taxonomy, &doc).await
+    import_parsed(graph, taxonomy, &doc, options).await
 }
 
 /// The passes of [`import_turtle`] over an already parsed document: what
@@ -757,6 +917,7 @@ pub(crate) async fn import_parsed(
     graph: &Graph,
     taxonomy: &mut TaxonomyIndex,
     doc: &ParsedDocument,
+    options: &RdfImportOptions,
 ) -> Result<ImportReport> {
     let hash = doc.document_hash;
     let triples = &doc.triples;
@@ -774,7 +935,16 @@ pub(crate) async fn import_parsed(
         property_owner: graph.rdf_properties().await?,
         property_keys: HashMap::new(),
         claimed_properties: BTreeMap::new(),
+        replaced: HashSet::new(),
     };
+
+    // Replacement: clear the named subjects first, then apply the document.
+    let mut replaced = Vec::new();
+    for iri in &options.replace {
+        if let Some(id) = im.retract(iri).await? {
+            replaced.push((id, iri.as_str()));
+        }
+    }
 
     // Pass 0 — classify subjects by their rdf:type, in document order.
     //   declared classes:      `a owl:Class`
@@ -1023,6 +1193,10 @@ pub(crate) async fn import_parsed(
         if changed {
             im.graph.add_node(node).await?;
         }
+    }
+
+    for (id, iri) in replaced {
+        im.drop_if_orphan(id, iri).await?;
     }
 
     // Prefix catalog: the document's prefixes join the graph's (later import wins),
