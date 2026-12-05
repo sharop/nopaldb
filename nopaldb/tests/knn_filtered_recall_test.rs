@@ -159,7 +159,14 @@ fn recall_across_selectivities_beats_the_old_overfetch() {
     let k = 10;
 
     // Varias semillas: el grafo HNSW depende de la asignación aleatoria de
-    // niveles, así que una sola corrida no distingue diseño de suerte.
+    // niveles, así que una sola corrida no distingue diseño de suerte. La
+    // semilla fija los vectores, no el grafo: `hnsw_rs` asigna niveles con su
+    // propio generador, y el mismo caso puede perder un vecino en una corrida
+    // y no en otra (#481). Por eso la comparación con el over-fetch es
+    // estricta solo donde el diseño la promete (selectividad baja) y, en
+    // conjunto, sobre todas las semillas.
+    let mut total_native = 0.0f64;
+    let mut total_legacy = 0.0f64;
     for seed in [1234u64, 55, 90_210] {
             let (index, vectors, query) = large_index(n, 16, seed);
 
@@ -203,10 +210,18 @@ fn recall_across_selectivities_beats_the_old_overfetch() {
                 allowed.len(),
                 100.0 * allowed.len() as f64 / n as f64
             );
+            total_native += recall;
+            total_legacy += legacy_recall;
+            // Selectivo (≤ 5 %): el over-fetch global pierde los permitidos y el
+            // filtro nativo no puede quedar por debajo. Amplio: los dos caminos
+            // son equivalentes y el grafo de la corrida decide quién pierde un
+            // vecino; se tolera uno.
+            let selective = allowed.len() * 20 <= n;
+            let slack = if selective { 0.0 } else { 1.0 / k as f64 };
             assert!(
-                recall >= legacy_recall,
+                recall + slack + 1e-9 >= legacy_recall,
                 "|allowed|={}: el filtro nativo no debe ser peor que el over-fetch global \
-                 (recall {recall:.2} vs {legacy_recall:.2})",
+                 (recall {recall:.2} vs {legacy_recall:.2}, tolerancia {slack:.2})",
                 allowed.len()
             );
             assert!(
@@ -218,6 +233,11 @@ fn recall_across_selectivities_beats_the_old_overfetch() {
             );
         }
     }
+    assert!(
+        total_native >= total_legacy,
+        "en conjunto el filtro nativo no debe ser peor que el over-fetch global \
+         (recall total {total_native:.2} vs {total_legacy:.2})"
+    );
 }
 
 /// La escalada se corta en el tope en vez de recorrer el índice entero por
