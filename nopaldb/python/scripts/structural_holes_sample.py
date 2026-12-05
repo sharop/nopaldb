@@ -59,8 +59,15 @@ def collapsed(weighted: bool) -> nx.DiGraph:
 
 for weighted in (False, True):
     D = collapsed(weighted)
-    want_c = nx.constraint(D, weight="w")
-    want_e = nx.effective_size(D, weight="w")
+    # `nodes=` takes NetworkX's per-node formula, the one 3.4 and earlier
+    # always used. Without it, NetworkX >= 3.5 with scipy installed takes a
+    # sparse-matrix path that disagrees with that formula on this graph: it
+    # drops contacts whose mutual weight is 0 (`w: 0` edges) and, for
+    # effective_size, normalizes by the maximum along the wrong axis
+    # (3.6.1: constraint differs on 8 / 56 nodes, effective_size on 114 /
+    # 191, unweighted / weighted). NopalDB matches the per-node formula.
+    want_c = nx.constraint(D, nodes=list(D), weight="w")
+    want_e = nx.effective_size(D, nodes=list(D), weight="w")
     got = g.structural_holes(weight="w" if weighted else None)
     isolated = {n for n in D if D.degree(n) == 0}
     assert isolated, "the sample keeps isolated nodes"
