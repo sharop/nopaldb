@@ -130,6 +130,7 @@ Current behaviour, which the tests pin down:
 - `=` compares typed values: `3` (integer) is not `3.0` (float), and `"3"` is not `3`. `<`, `>`, `<=` and `>=` compare integers and floats numerically, so `3 >= 3.0` is true. Aligning `=` with the ordering is part of [#269](https://github.com/sharop/nopaldb/issues/269).
 - Negative numbers are literals: `-5`, `-2.5`, in `where`, `set`, lists and function arguments.
 - `and` binds tighter than `or`, and parentheses group: `a and (b or c)`.
+- `exists(P)` holds for exactly the nodes `find distinct a from P` returns, and `not exists(P)` for the rest of the variable's nodes, nodes without edges included; the same in every execution path and with `at timestamp` (`nql_exists_test::exists_is_distinct_find_over_the_pattern`, `nql_exists_test::exists_in_patterns_and_aggregates`, `nql_exists_test::exists_reads_the_graph_at_the_timestamp`). A shape outside one hop from a bound variable is an error, never an empty result (`nql_exists_test::shapes_outside_the_first_version_are_errors`).
 
 ## Out of scope today
 

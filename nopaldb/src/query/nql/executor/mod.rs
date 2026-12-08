@@ -9,6 +9,7 @@ pub mod aggregations;
 pub mod export;
 pub(crate) mod value_ops;
 pub(crate) mod group_ops;
+mod exists;
 
 use operators::RowStream;
 
@@ -1077,6 +1078,13 @@ impl<'a> Executor<'a> {
         }
         self.reset_path_profile();
         self.validate_path_metadata_usage(&query)?;
+        // `exists(...)` se resuelve aquí, una vez, sobre el grafo de este
+        // ejecutor (el pasado con `at timestamp`); todo camino de abajo lo lee.
+        let mut query = query;
+        if let Some(w) = query.filter.as_mut() {
+            self.resolve_exists(&mut w.condition, &query.from.patterns).await?;
+        }
+        let query = query;
         // Sin índice vectorial compilado no hay nada que precompute
         // `similar_to`/`hybrid`; el evaluador los pasaría como `true` y la
         // consulta devolvería todo. Mejor un error con nombre.
@@ -4136,6 +4144,7 @@ impl<'a> Executor<'a> {
             Expression::NamedArg { name, .. } => Err(NopalError::QueryExecutionError(format!(
                 "named argument `{name}` is only valid inside hybrid(...)"
             ))),
+            Expression::Exists(_) => Err(operators::unsupported_here(expr)),
             Expression::Wildcard => Err(NopalError::QueryExecutionError(
                 "Wildcard is not supported inside quoted VM expressions in Path Queries F4-B".into(),
             )),
@@ -4424,6 +4433,7 @@ impl<'a> Executor<'a> {
             Expression::NamedArg { name, .. } => Err(NopalError::QueryExecutionError(format!(
                 "named argument `{name}` is only valid inside hybrid(...)"
             ))),
+            Expression::Exists(_) => Err(operators::unsupported_here(expr)),
             Expression::Wildcard => Err(operators::unsupported_here(expr)),
         }
     }
@@ -4758,6 +4768,13 @@ impl<'a> Executor<'a> {
             Expression::FunctionCall { args, .. } => {
                 for arg in args {
                     self.collect_property_vars(arg, vars);
+                }
+            }
+            Expression::Exists(e) => {
+                if let Some(anchor) = e.anchor()
+                    && !vars.iter().any(|v| v == anchor)
+                {
+                    vars.push(anchor.to_string());
                 }
             }
             _ => {}
@@ -5937,7 +5954,7 @@ impl<'a> Executor<'a> {
                 .iter()
                 .find_map(|arg| self.find_invalid_path_property_in_expr(arg)),
             Expression::NamedArg { value, .. } => self.find_invalid_path_property_in_expr(value),
-            Expression::Literal(_) | Expression::Wildcard | Expression::Property { .. } => None,
+            Expression::Literal(_) | Expression::Wildcard | Expression::Property { .. } | Expression::Exists(_) => None,
         }
     }
 
@@ -5972,7 +5989,7 @@ impl<'a> Executor<'a> {
                 }
             }
             Expression::NamedArg { value, .. } => self.collect_path_property_kinds_inner(value, kinds),
-            Expression::Literal(_) | Expression::Wildcard | Expression::Property { .. } => {}
+            Expression::Literal(_) | Expression::Wildcard | Expression::Property { .. } | Expression::Exists(_) => {}
         }
     }
 
@@ -6343,8 +6360,12 @@ impl<'a> Executor<'a> {
         delete: &DeleteStmt,
         tx: &mut Transaction,
     ) -> Result<DeleteResult> {
+        let mut delete = delete.clone();
+        if let Some(w) = delete.filter.as_mut() {
+            self.resolve_exists(&mut w.condition, std::slice::from_ref(&delete.pattern)).await?;
+        }
         let write_executor = WriteExecutor::new(self.graph);
-        write_executor.execute_delete(delete, tx).await
+        write_executor.execute_delete(&delete, tx).await
     }
 
     /// Execute UPDATE statement
@@ -6353,8 +6374,12 @@ impl<'a> Executor<'a> {
         update: &UpdateStmt,
         tx: &mut Transaction,
     ) -> Result<UpdateResult> {
+        let mut update = update.clone();
+        if let Some(w) = update.filter.as_mut() {
+            self.resolve_exists(&mut w.condition, std::slice::from_ref(&update.pattern)).await?;
+        }
         let write_executor = WriteExecutor::new(self.graph);
-        write_executor.execute_update(update, tx).await
+        write_executor.execute_update(&update, tx).await
     }
 
     /// Execute UPSERT (F2, F3); runs its own transaction.

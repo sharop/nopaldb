@@ -192,6 +192,8 @@ Refina tu búsqueda con condiciones lógicas.
 - **Valores ausentes**: `x is null` se cumple si la propiedad falta o está
   guardada como `null`; `x is not null`, si tiene valor. `x = null` no
   encuentra nada, ni siquiera una propiedad ausente: escribe `is null`.
+- **Patrones**: `exists((a)-[:R]->(:L))` y `not exists(...)`: si un nodo tiene
+  una arista que cumple un patrón. Ver [Condiciones de patrón](#condiciones-de-patrón-exists-01115).
 - **Lógico**: `and`, `or`. `and` liga más que `or`: `a and b or c` es
   `(a and b) or c`. Los paréntesis agrupan: `a and (b or c)`.
 - **Negación**: `not <condición>` y `!`. `not` liga menos que la
@@ -243,6 +245,35 @@ group by a.nombre having m > 0.5
 Un alias con el mismo nombre que una variable del patrón no se sustituye: el
 nombre sigue siendo la variable. Hasta 0.9.3 el alias se leía como una
 propiedad inexistente, así que las dos consultas de arriba no devolvían filas.
+
+### Condiciones de patrón: `exists` (0.11.15)
+
+`exists(patrón)` se cumple cuando el nodo de una variable ligada en el `from`
+tiene al menos una arista que cumple el patrón; `not exists(patrón)`, cuando no
+tiene ninguna.
+
+```nql
+// Autores que nunca ganaron un premio
+find a.nombre from (a:Autor) where not exists((a)-[:GANO]->(:Premio))
+
+// Escrito en cualquier sentido; tipos, propiedades y dirección como en el `from`
+where exists((:Premio {pais: "MX"})<-[:GANO]-(a))
+where exists((a)-[:ESCRIBIO|EDITO]-())
+```
+
+- Un salto: un extremo es la variable ligada y el otro es anónimo, `()` o
+  `(:Etiqueta {prop: valor})`. La relación admite tipos, propiedades en línea
+  y cualquier dirección, pero no variable ni cuantificador. Dos saltos, un
+  extremo con nombre o una variable no ligada son errores que nombran el
+  límite; los demás saltos van en el `from`.
+- Solo en el `where` (de `find`, `update` y `delete`), en cualquier camino de
+  ejecución: un nodo, uno o varios saltos, varios patrones, `group by`.
+- Lee el grafo en que corre la consulta: con `at timestamp`, el del pasado.
+- Costo: se calcula una vez por consulta, antes de las filas. Parte de los
+  nodos de la etiqueta del otro extremo si la tiene; si no, de los de la
+  etiqueta de la variable; si no, de todas las aristas.
+- En Cypher, `WHERE (a)-[:R]->()`, `WHERE NOT (a)-[:R]->()`, `EXISTS { … }` y
+  `exists(…)` se traducen a él (ver [Cypher](CYPHER.md)).
 
 ### Ejemplos
 ```nql

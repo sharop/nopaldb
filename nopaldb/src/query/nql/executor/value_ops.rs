@@ -17,7 +17,7 @@
 //! - `=`, `!=`, `in`, `not in` compare numbers by value: `3 = 3.0`.
 
 use crate::error::{NopalError, Result};
-use crate::query::nql::parser::ast::{BinaryOperator, Expression, UnaryOperator};
+use crate::query::nql::parser::ast::{BinaryOperator, ExistsPattern, Expression, UnaryOperator};
 use crate::types::PropertyValue;
 use std::cmp::Ordering;
 
@@ -180,8 +180,33 @@ where
             Some(v) => unary(op, &v).map(Some),
             None => Ok(None),
         },
+        Expression::Exists(e) => exists(expr, e, leaf),
         _ => leaf(expr),
     }
+}
+
+/// `exists(...)` ya resuelto: si el id del nodo ancla está en el conjunto.
+/// Le pide a `leaf` el `id` del ancla, que todo evaluador sabe leer; si no
+/// lo tiene (no es su variable), no hay valor, como en una comparación.
+fn exists<F>(expr: &Expression, e: &ExistsPattern, leaf: &mut F) -> Result<Option<PropertyValue>>
+where
+    F: FnMut(&Expression) -> Result<Option<PropertyValue>>,
+{
+    let Some(set) = &e.resolved else {
+        return Err(error(format!("`{expr}` was not resolved before evaluation")));
+    };
+    let Some(anchor) = e.anchor() else {
+        return Err(error(format!("`{expr}` needs exactly one node variable")));
+    };
+    let id = Expression::Property { variable: anchor.to_string(), property: "id".to_string() };
+    Ok(match leaf(&id)? {
+        Some(PropertyValue::String(id)) => {
+            Some(PropertyValue::Bool(uuid::Uuid::parse_str(&id).is_ok_and(|id| set.contains(&id))))
+        }
+        // Un evaluador que no ve el ancla daría `not exists` verdadero sin
+        // aviso: mejor un error que lo nombre.
+        _ => return Err(error(format!("`{expr}`: `{anchor}` is not available in this part of the query"))),
+    })
 }
 
 /// Whether `expr` holds, with the operators of NQL and `leaf` as in

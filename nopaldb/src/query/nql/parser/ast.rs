@@ -514,6 +514,40 @@ pub enum Expression {
         name: String,
         value: Box<Expression>,
     },
+
+    /// `exists((a)-[:R]->(:L))`: si el nodo ligado a `a` tiene al menos una
+    /// arista que cumple el patrón. Solo en el `where`; un salto, con una
+    /// variable ligada en el `from` y el otro extremo anónimo (#489).
+    Exists(Box<ExistsPattern>),
+}
+
+/// El patrón de un `exists(...)` y, una vez resuelto, los nodos que lo cumplen.
+///
+/// El ejecutor lo resuelve una vez por consulta, antes de evaluar, sobre el
+/// grafo en que corre la consulta (el pasado, con `at timestamp`): recorre las
+/// aristas de los tipos del patrón y guarda el conjunto de nodos ancla que
+/// tienen una. Así lo evalúa cualquier camino de ejecución que sepa leer
+/// `a.id`, sin enseñar a cada uno a recorrer aristas. Se descartó evaluarlo
+/// nodo a nodo con la adyacencia: los evaluadores son síncronos y la
+/// adyacencia se lee de forma asíncrona. Sin resolver, evaluarlo es un error,
+/// nunca `false`: `not exists(...)` daría todas las filas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExistsPattern {
+    pub pattern: Pattern,
+    /// Los nodos ancla que cumplen el patrón; `None` hasta que el ejecutor lo resuelve.
+    pub resolved: Option<std::sync::Arc<std::collections::HashSet<crate::types::NodeId>>>,
+}
+
+impl ExistsPattern {
+    /// La variable ligada del patrón: la única con nombre entre sus extremos.
+    pub fn anchor(&self) -> Option<&str> {
+        let mut named = self.pattern.elements.iter().filter_map(|e| match e {
+            PatternElement::Node(n) => n.variable.as_deref(),
+            PatternElement::Relationship(_) => None,
+        });
+        let first = named.next();
+        if named.next().is_some() { None } else { first }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -939,7 +973,61 @@ impl std::fmt::Display for Expression {
             }
             Expression::Wildcard => write!(f, "*"),
             Expression::NamedArg { name, value } => write!(f, "{name} = {value}"),
+            Expression::Exists(e) => write!(f, "exists({})", e.pattern),
         }
+    }
+}
+
+impl std::fmt::Display for Pattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn props(f: &mut std::fmt::Formatter<'_>, map: &HashMap<String, PropertyValue>) -> std::fmt::Result {
+            if map.is_empty() {
+                return Ok(());
+            }
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            write!(f, " {{")?;
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{k}: ")?;
+                write_literal(f, &map[k])?;
+            }
+            write!(f, "}}")
+        }
+        for e in &self.elements {
+            match e {
+                PatternElement::Node(n) => {
+                    write!(f, "({}", n.variable.as_deref().unwrap_or(""))?;
+                    if let Some(l) = &n.label {
+                        write!(f, ":{l}")?;
+                    }
+                    props(f, &n.properties)?;
+                    write!(f, ")")?;
+                }
+                PatternElement::Relationship(r) => {
+                    let (left, right) = match r.direction {
+                        Direction::Outgoing => ("-", "->"),
+                        Direction::Incoming => ("<-", "-"),
+                        Direction::Bidirectional => ("-", "-"),
+                    };
+                    write!(f, "{left}[{}", r.variable.as_deref().unwrap_or(""))?;
+                    if !r.rel_types.is_empty() {
+                        write!(f, ":{}", r.rel_types.join("|"))?;
+                    }
+                    props(f, &r.properties)?;
+                    write!(f, "]{right}")?;
+                    if let Some(q) = &r.quantifier {
+                        match q.max {
+                            Some(max) => write!(f, "{{{},{max}}}", q.min)?,
+                            None => write!(f, "{{{},}}", q.min)?,
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 

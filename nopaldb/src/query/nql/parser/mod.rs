@@ -1269,6 +1269,14 @@ impl AstBuilder {
                 Rule::value => {
                     return self.build_value_expression(inner);
                 }
+                Rule::exists_expression => {
+                    let pattern = inner
+                        .into_inner()
+                        .find(|p| p.as_rule() == Rule::pattern)
+                        .ok_or_else(|| NopalError::QueryParseError("exists(...) needs a pattern".into()))?;
+                    let pattern = self.build_pattern(pattern)?;
+                    return Ok(Expression::Exists(Box::new(ExistsPattern { pattern, resolved: None })));
+                }
                 Rule::function_call => {
                     return self.build_function_call(inner);
                 }

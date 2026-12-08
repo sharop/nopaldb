@@ -54,10 +54,15 @@ impl SemanticValidator {
             }
             Statement::Delete(delete) => {
                 check_known_functions(delete.filter.iter().map(|w| &w.condition))?;
+                let filter = delete.filter.as_ref().map(|w| &w.condition);
+                check_exists(filter, filter, std::slice::from_ref(&delete.pattern))?;
                 warnings.extend(self.check_delete_warnings(delete));
             }
             Statement::Update(update) => {
                 self.validate_update(update)?;
+                let filter = update.filter.as_ref().map(|w| &w.condition);
+                let values = update.assignments.iter().map(|a| &a.value);
+                check_exists(filter.into_iter().chain(values), filter, std::slice::from_ref(&update.pattern))?;
                 warnings.extend(self.check_update_warnings(update));
             }
             Statement::Add(create) => {
@@ -143,6 +148,104 @@ fn check_is_class(query: &Query) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Los `exists(...)` de `expr`, en orden.
+pub(crate) fn exists_calls<'e>(expr: &'e Expression, out: &mut Vec<&'e ExistsPattern>) {
+    match expr {
+        Expression::Exists(e) => out.push(e),
+        Expression::FunctionCall { args, .. } => args.iter().for_each(|a| exists_calls(a, out)),
+        Expression::BinaryOp { left, right, .. } => {
+            exists_calls(left, out);
+            exists_calls(right, out);
+        }
+        Expression::UnaryOp { expr, .. } => exists_calls(expr, out),
+        Expression::NamedArg { value, .. } => exists_calls(value, out),
+        Expression::Literal(_) | Expression::Property { .. } | Expression::Wildcard => {}
+    }
+}
+
+/// `exists(...)` (#489) va solo en el `where` y su patrón es un salto desde
+/// una variable de nodo ligada por `patterns`, con el otro extremo anónimo.
+/// `all` son todas las expresiones de la sentencia; `filter`, la del `where`.
+pub(crate) fn check_exists<'e>(
+    all: impl IntoIterator<Item = &'e Expression>,
+    filter: Option<&'e Expression>,
+    patterns: &[Pattern],
+) -> Result<()> {
+    let mut found = Vec::new();
+    all.into_iter().for_each(|e| exists_calls(e, &mut found));
+    let mut inside = Vec::new();
+    filter.iter().for_each(|e| exists_calls(e, &mut inside));
+    if found.len() != inside.len() {
+        let e = found.iter().find(|e| !inside.iter().any(|i| std::ptr::eq(*i, **e))).unwrap_or(&found[0]);
+        return Err(NopalError::SemanticError(format!(
+            "exists({}) goes in `where`: it is a condition on a node, not a value",
+            e.pattern
+        )));
+    }
+    let bound: HashSet<&str> = patterns
+        .iter()
+        .flat_map(|p| p.elements.iter())
+        .filter_map(|e| match e {
+            PatternElement::Node(n) => n.variable.as_deref(),
+            PatternElement::Relationship(_) => None,
+        })
+        .collect();
+    for e in inside {
+        exists_shape(e, &bound)?;
+    }
+    Ok(())
+}
+
+/// Qué pide un `exists(...)` ya validado: la variable ancla, si el ancla es
+/// el primer nodo del patrón, la arista y los dos extremos.
+pub(crate) struct ExistsShape<'e> {
+    pub anchor: &'e str,
+    pub anchor_first: bool,
+    pub anchor_node: &'e NodePattern,
+    pub rel: &'e RelationshipPattern,
+    pub other: &'e NodePattern,
+}
+
+/// Comprueba la forma de un `exists(...)` contra las variables de nodo que
+/// liga la sentencia. Lo llaman el validador y, antes de resolverlo, el ejecutor.
+pub(crate) fn exists_shape<'e>(e: &'e ExistsPattern, bound: &HashSet<&str>) -> Result<ExistsShape<'e>> {
+    let err = |why: &str| NopalError::SemanticError(format!("exists({}): {why}", e.pattern));
+    let [PatternElement::Node(first), PatternElement::Relationship(rel), PatternElement::Node(last)] =
+        e.pattern.elements.as_slice()
+    else {
+        return Err(err(
+            "exists takes one hop, like exists((a)-[:R]->(:L)); chain the other hops in `from`",
+        ));
+    };
+    if rel.quantifier.is_some() {
+        return Err(err("exists takes one hop; a quantifier ({n,m}) is not supported in it"));
+    }
+    if let Some(v) = &rel.variable {
+        return Err(err(&format!(
+            "the relationship cannot be named (`{v}`): exists only checks that one is there"
+        )));
+    }
+    let (anchor_first, anchor_node, other) = match (&first.variable, &last.variable) {
+        (Some(_), Some(_)) => {
+            return Err(err(
+                "only one end can be a variable: the other end of exists is anonymous, `()` or `(:Label)`",
+            ));
+        }
+        (Some(_), None) => (true, first, last),
+        (None, Some(_)) => (false, last, first),
+        (None, None) => {
+            return Err(err("one end must be a node variable bound in `from`, like (a)"));
+        }
+    };
+    let anchor = anchor_node.variable.as_deref().unwrap_or_default();
+    if !bound.contains(anchor) {
+        return Err(err(&format!(
+            "`{anchor}` is not a node variable bound in `from`; exists checks a node the query already has"
+        )));
+    }
+    Ok(ExistsShape { anchor, anchor_first, anchor_node, rel, other })
 }
 
 /// Aggregations: N rows give one value.
@@ -281,7 +384,7 @@ pub(crate) fn check_known_functions<'e>(exprs: impl IntoIterator<Item = &'e Expr
             Expression::BinaryOp { left, right, .. } => unknown(left).or_else(|| unknown(right)),
             Expression::UnaryOp { expr, .. } => unknown(expr),
             Expression::NamedArg { value, .. } => unknown(value),
-            Expression::Literal(_) | Expression::Property { .. } | Expression::Wildcard => None,
+            Expression::Literal(_) | Expression::Property { .. } | Expression::Wildcard | Expression::Exists(_) => None,
         }
     }
     let Some((name, args)) = exprs.into_iter().find_map(unknown) else {
@@ -348,7 +451,8 @@ pub(crate) fn check_time_travel_query(query: &Query) -> Result<()> {
             Expression::BinaryOp { left, right, .. } => found(left).or_else(|| found(right)),
             Expression::UnaryOp { expr, .. } => found(expr),
             Expression::NamedArg { value, .. } => found(value),
-            Expression::Literal(_) | Expression::Property { .. } | Expression::Wildcard => None,
+            // Se resuelve sobre el grafo materializado en el timestamp.
+            Expression::Literal(_) | Expression::Property { .. } | Expression::Wildcard | Expression::Exists(_) => None,
         }
     }
     // Antes de materializar: un nombre desconocido es error igual.
@@ -404,6 +508,7 @@ impl SemanticValidator {
         }
         check_known_functions(query_expressions(query))?;
         check_is_class(query)?;
+        check_exists(query_expressions(query), query.filter.as_ref().map(|w| &w.condition), &query.from.patterns)?;
         check_result_schema(query)?;
         // Rule 1: HAVING normalmente requiere GROUP BY, EXCEPTO cuando sólo
         // referencia funciones algorítmicas (degree, pagerank, etc.) que son
@@ -797,6 +902,12 @@ impl SemanticValidator {
             Expression::NamedArg { name, .. } => {
                 return Err(NopalError::SemanticError(format!(
                     "named argument `{name}` is only valid inside similar_to(...), hybrid(...), leiden(...), constraint(...) or effective_size(...)"
+                )));
+            }
+            Expression::Exists(e) => {
+                return Err(NopalError::SemanticError(format!(
+                    "exists({}) goes in `where`, not in `having`",
+                    e.pattern
                 )));
             }
             Expression::Literal(_) | Expression::Wildcard => {
@@ -3243,7 +3354,7 @@ pub(crate) fn check_condition(expr: &Expression, clause: &str) -> Result<()> {
         Expression::UnaryOp { .. } => Err(NopalError::SemanticError(format!(
             "{clause} condition `{expr}` is a number, not a comparison"
         ))),
-        Expression::BinaryOp { .. } | Expression::FunctionCall { .. } => Ok(()),
+        Expression::BinaryOp { .. } | Expression::FunctionCall { .. } | Expression::Exists(_) => Ok(()),
         Expression::NamedArg { .. } => Ok(()),
         Expression::Property { variable, property } => {
             let shown = if property.is_empty() { variable.clone() } else { format!("{variable}.{property}") };

@@ -189,6 +189,8 @@ Refine your search with logical conditions.
 - **Missing values**: `x is null` holds when the property is missing or
   stored as `null`; `x is not null`, when it has a value. `x = null` matches
   nothing, not even a missing property: write `is null`.
+- **Patterns**: `exists((a)-[:R]->(:L))` and `not exists(...)`: whether a node
+  has an edge that fits a pattern. See [Pattern conditions](#pattern-conditions-exists-01115).
 - **Logical**: `and`, `or`. `and` binds tighter than `or`: `a and b or c` is
   `(a and b) or c`. Parentheses group: `a and (b or c)`.
 - **Negation**: `not <condition>` and `!`. `not` binds looser than a
@@ -238,6 +240,34 @@ group by a.name having m > 0.5
 An alias with the same name as a pattern variable is not substituted: the
 name keeps meaning the variable. Until 0.9.3 an alias was read as a property
 that does not exist, so both queries above returned no rows.
+
+### Pattern conditions: `exists` (0.11.15)
+
+`exists(pattern)` holds when the node of a variable bound in `from` has at
+least one edge that fits the pattern; `not exists(pattern)` when it has none.
+
+```nql
+// Authors who never won a prize
+find a.name from (a:Author) where not exists((a)-[:WON]->(:Prize))
+
+// Written either way round; types, properties and direction as in `from`
+where exists((:Prize {country: "MX"})<-[:WON]-(a))
+where exists((a)-[:WROTE|EDITED]-())
+```
+
+- One hop: one end is the bound variable and the other is anonymous, `()` or
+  `(:Label {prop: value})`. The relationship takes types, inline properties
+  and any direction, but no variable and no quantifier. Two hops, a named
+  other end or an unbound variable are errors that name the limit; chain the
+  other hops in `from` instead.
+- Only in `where` (of `find`, `update` and `delete`), and in any execution
+  path: one node, one or more hops, several patterns, `group by`.
+- It reads the graph the query runs on: with `at timestamp`, the past one.
+- Cost: it is worked out once per query, before the rows. It starts from the
+  nodes of the other end's label if it has one, else from those of the
+  variable's label, else from every edge.
+- Cypher's `WHERE (a)-[:R]->()`, `WHERE NOT (a)-[:R]->()`, `EXISTS { … }` and
+  `exists(…)` translate to it (see [Cypher](../CYPHER.md)).
 
 ### Examples
 ```nql

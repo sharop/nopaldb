@@ -129,6 +129,7 @@ Comportamiento actual, fijado por los tests:
 - `=` compara valores con su tipo: `3` (entero) no es `3.0` (decimal), y `"3"` no es `3`. `<`, `>`, `<=` y `>=` comparan enteros y decimales por su valor numérico, así que `3 >= 3.0` es verdadero. Alinear `=` con ese orden es parte de [#269](https://github.com/sharop/nopaldb/issues/269).
 - Los números negativos son literales: `-5`, `-2.5`, en `where`, `set`, listas y argumentos de función.
 - `and` liga más que `or`, y los paréntesis agrupan: `a and (b or c)`.
+- `exists(P)` se cumple exactamente para los nodos que devuelve `find distinct a from P`, y `not exists(P)` para el resto de los nodos de la variable, incluidos los que no tienen aristas; igual en todos los caminos de ejecución y con `at timestamp` (`nql_exists_test::exists_is_distinct_find_over_the_pattern`, `nql_exists_test::exists_in_patterns_and_aggregates`, `nql_exists_test::exists_reads_the_graph_at_the_timestamp`). Una forma que no es un salto desde una variable ligada es un error, nunca un resultado vacío (`nql_exists_test::shapes_outside_the_first_version_are_errors`).
 
 ## Fuera del alcance actual
 
