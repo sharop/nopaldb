@@ -438,8 +438,52 @@ impl Translator<'_> {
                 Ok(if *negated { format!("{x} != null") } else { format!("!({x} != null)") })
             }
             ExprKind::Function(f) => self.function(e, f),
+            // `WHERE (a)-[:R]->(:L)` y `WHERE NOT (a)-[:R]->(:L)`: un patrón
+            // como condición es `exists(...)` en NQL (#489).
+            ExprKind::Pattern(p) => self.exists_pattern(p, e.span),
+            ExprKind::Subquery(sq) => self.exists_subquery(e, sq),
             ExprKind::Parameter(_) => Err(self.unsupported("a parameter", e.span)),
             _ => Err(self.unsupported("this expression", e.span)),
+        }
+    }
+
+    /// Un patrón usado como condición: `exists(patrón)` en NQL. Un salto, sin
+    /// `WHERE` dentro; el validador de NQL nombra los demás límites.
+    fn exists_pattern(&self, p: &open_cypher::ast::Pattern, span: Span) -> Result<String> {
+        let [part] = p.parts.as_slice() else {
+            return Err(self.unsupported("a pattern with several parts as a condition", span));
+        };
+        let mut conditions = Vec::new();
+        let pattern = self.pattern(part, &mut conditions)?;
+        if !conditions.is_empty() {
+            return Err(self.unsupported("WHERE inside a pattern used as a condition", span));
+        }
+        Ok(format!("exists({pattern})"))
+    }
+
+    /// `EXISTS { (a)-[:R]->(:L) }` (o `EXISTS { MATCH … }`) con un solo
+    /// patrón y sin `WHERE`. `COUNT { }` y `COLLECT { }` no tienen equivalente.
+    fn exists_subquery(&self, e: &Expr, sq: &open_cypher::ast::SubqueryExpression) -> Result<String> {
+        if !matches!(sq.kind.kind, open_cypher::ast::SubqueryExpressionKind::Exists) {
+            return Err(self.unsupported("COUNT { … } and COLLECT { … }", e.span));
+        }
+        let QueryKind::Regular(regular) = &sq.query.kind else {
+            return Err(self.unsupported("this EXISTS subquery", e.span));
+        };
+        if !regular.unions.is_empty() {
+            return Err(self.unsupported("UNION inside EXISTS", e.span));
+        }
+        match regular.head.kind.clauses.as_slice() {
+            [clause] => match &clause.kind {
+                ClauseKind::Match(m) if !m.optional && m.mode.is_none() && m.hints.is_empty() => {
+                    if let Some(w) = &m.where_clause {
+                        return Err(self.unsupported("WHERE inside EXISTS { … }", w.span));
+                    }
+                    self.exists_pattern(&m.pattern, e.span)
+                }
+                _ => Err(self.unsupported("EXISTS { … } with something other than one pattern", e.span)),
+            },
+            _ => Err(self.unsupported("EXISTS { … } with more than one clause", e.span)),
         }
     }
 
@@ -488,6 +532,14 @@ impl Translator<'_> {
             "id" | "elementid" => match var(f) {
                 Some(v) => Ok(format!("{}.id", self.identifier(&v, e.span)?)),
                 None => Err(self.unsupported("id() of something that is not a variable", e.span)),
+            },
+            // `exists((a)-[:R]->())`, la forma vieja de la función.
+            "exists" => match f.arguments.as_slice() {
+                [a] => match &a.kind {
+                    ExprKind::Pattern(p) => self.exists_pattern(p, a.span),
+                    _ => Err(self.unsupported("exists() of something that is not a pattern", e.span)),
+                },
+                _ => Err(self.unsupported("this exists() call", e.span)),
             },
             "type" => match var(f) {
                 Some(v) => Ok(format!("{}.type", self.identifier(&v, e.span)?)),

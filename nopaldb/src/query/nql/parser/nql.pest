@@ -448,10 +448,22 @@ bang_op = { "!" }
 neg_op = { "-" }
 
 primary_expression = {
+    exists_expression |
     function_call |
     value |
     property_access |
     "(" ~ expression ~ ")"
+}
+
+// `exists((a)-[:R]->(:L))` (#489): va antes de `function_call`, porque
+// dentro de una llamada `(a)` se leería como expresión entre paréntesis. El
+// validador limita el patrón a un salto desde una variable ligada.
+exists_expression = {
+    exists_kw ~ "(" ~ pattern ~ ")"
+}
+
+exists_kw = @{
+    ^"exists" ~ !identifier_char
 }
 
 property_access = {

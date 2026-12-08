@@ -239,6 +239,47 @@ async fn other_accepted_forms() -> Result<()> {
     Ok(())
 }
 
+/// Un patrón como condición (`WHERE (a)-[:R]->()`, `WHERE NOT …`,
+/// `EXISTS { … }` y la función `exists(…)`) es `exists(…)` en NQL (#489).
+#[tokio::test]
+async fn pattern_conditions_are_exists() -> Result<()> {
+    let g = zoo().await?;
+    for (cypher, nql, want) in [
+        (
+            "MATCH (a:Animal) WHERE NOT (:Cuidador)-[:CUIDA]->(a) RETURN a.nombre",
+            "find a.nombre from (a:Animal) where !(exists((:Cuidador)-[:CUIDA]->(a)))",
+            vec!["tom"],
+        ),
+        (
+            "MATCH (a:Animal) WHERE (a)-[:JUEGA_CON]->() RETURN a.nombre",
+            "find a.nombre from (a:Animal) where exists((a)-[:JUEGA_CON]->())",
+            vec!["michi", "tom"],
+        ),
+        (
+            "MATCH (a:Animal) WHERE EXISTS { (a)<-[:JUEGA_CON]-() } RETURN a.nombre",
+            "find a.nombre from (a:Animal) where exists((a)<-[:JUEGA_CON]-())",
+            vec!["lola", "tom"],
+        ),
+        (
+            "MATCH (a:Animal) WHERE EXISTS { MATCH (a)-[:JUEGA_CON]->(:Animal {zona: 'sur'}) } RETURN a.nombre",
+            "find a.nombre from (a:Animal) where exists((a)-[:JUEGA_CON]->(:Animal {zona: \"sur\"}))",
+            vec!["tom"],
+        ),
+        (
+            "MATCH (a:Animal) WHERE exists((a)-[:JUEGA_CON]->()) AND a.zona = 'norte' RETURN a.nombre",
+            "find a.nombre from (a:Animal) where exists((a)-[:JUEGA_CON]->()) and (a.zona = \"norte\")",
+            vec!["michi", "tom"],
+        ),
+    ] {
+        assert_eq!(to_nql(cypher)?, nql, "{cypher}");
+        assert_eq!(rows(&g, cypher, &["a.nombre"]).await, want, "{cypher}");
+    }
+    // Lo que NQL no admite en `exists` se rechaza al ejecutar, con el límite.
+    let err = g.execute_cypher("MATCH (a:Animal) WHERE (a)-[:JUEGA_CON]->()-[:JUEGA_CON]->() RETURN a.nombre").await;
+    assert!(err.as_ref().is_err_and(|e| e.to_string().contains("one hop")), "{err:?}");
+    Ok(())
+}
+
 /// Lo que no tiene equivalente es un error que lo nombra, nunca una
 /// traducción aproximada.
 #[test]
@@ -269,6 +310,10 @@ fn unsupported_cypher_is_an_error() {
         ("MATCH (`un nodo`) RETURN `un nodo`.x", "this name"),
         ("MATCH (n)", "must end with RETURN"),
         ("MATCH (a), (b), shortestPath((a)-[*]-(b)) RETURN a.x", "path"),
+        ("MATCH (a) WHERE COUNT { (a)-->() } > 1 RETURN a.x", "COUNT { … }"),
+        ("MATCH (a) WHERE EXISTS { MATCH (a)-->(b) WHERE b.x = 1 } RETURN a.x", "WHERE inside EXISTS"),
+        ("MATCH (a) WHERE EXISTS { MATCH (a)-->(b) RETURN b } RETURN a.x", "more than one clause"),
+        ("MATCH (a) WHERE (a)-->(b WHERE b.x = 1) RETURN a.x", "WHERE inside a pattern"),
         ("MATCH (n RETURN n", "Cypher:"),
     ] {
         let err = to_nql(cypher).expect_err(cypher).to_string();

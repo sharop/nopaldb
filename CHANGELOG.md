@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **`exists(patrón)` y `not exists(patrón)` en el `where` de NQL (#489).**
+  `find a.nombre from (a:Autor) where not exists((a)-[:GANO]->(:Premio))`.
+  Era la forma que un modelo escribía para "los que no tienen…", y fallaba
+  con un error de sintaxis.
+  - **Alcance:** un salto. Un extremo es una variable ligada en el `from`, en
+    cualquier lado de la flecha; el otro es anónimo, `()` o
+    `(:Etiqueta {prop: valor})`. La relación admite tipos, unión, propiedades
+    en línea y cualquier dirección. Dos saltos, un cuantificador, una
+    variable en la relación o en el otro extremo, o una variable no ligada son
+    errores que nombran el límite.
+  - **Dónde:** solo en el `where` de `find`, `update` y `delete`, y en todos
+    los caminos de ejecución (un nodo, uno o varios saltos, varios patrones,
+    agregados). Con `at timestamp` lee el grafo de ese momento.
+  - **Costo:** se calcula una vez por consulta, antes de las filas. Parte de
+    los nodos de la etiqueta del otro extremo; si no tiene, de los de la
+    etiqueta de la variable; si tampoco, de todas las aristas.
+  - **Cypher:** `WHERE (a)-[:R]->()`, `WHERE NOT (a)-[:R]->()`,
+    `EXISTS { … }` (también con `MATCH` dentro) y `exists(…)` se traducen a
+    él. `COUNT { … }`, `COLLECT { … }` y `EXISTS` con `WHERE` dentro siguen
+    siendo errores.
+  - **API:** `Expression` (AST de NQL) suma la variante `Exists`. Un `match`
+    exhaustivo sobre `Expression` fuera del crate necesita un brazo nuevo.
+
 ## [0.11.14] - 2026-12-08
 
 ### Fixed

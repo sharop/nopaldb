@@ -61,6 +61,8 @@ lo que devuelve `to_nql`, y el test lo ejecuta sobre un grafo pequeño.
 | `MATCH (a:Animal) WHERE a.edad IS NULL RETURN a.nombre` | `find a.nombre from (a:Animal) where !(a.edad != null)` |
 | `MATCH (a:Animal) WHERE a.nombre CONTAINS 'o' AND NOT a.nombre STARTS WITH 'l' RETURN a.nombre` | `find a.nombre from (a:Animal) where (a.nombre contains "o") and !(a.nombre starts with "l")` |
 | `MATCH (a:Animal) WHERE a.nombre ENDS WITH 'a' RETURN a.nombre` | `find a.nombre from (a:Animal) where a.nombre ends with "a"` |
+| `MATCH (a:Animal) WHERE NOT (:Cuidador)-[:CUIDA]->(a) RETURN a.nombre` | `find a.nombre from (a:Animal) where !(exists((:Cuidador)-[:CUIDA]->(a)))` |
+| `MATCH (a:Animal) WHERE EXISTS { (a)<-[:JUEGA_CON]-() } RETURN a.nombre` | `find a.nombre from (a:Animal) where exists((a)<-[:JUEGA_CON]-())` |
 | `MATCH (c:Cuidador)-[:CUIDA]->(a) RETURN c.nombre, count(DISTINCT a.zona) AS zonas` | `find c.nombre, count(distinct a.zona) as zonas from (c:Cuidador)-[:CUIDA]->(a)` |
 | `MATCH (a:Cuidador) RETURN a, id(a) AS i` | `find all(a), a.id as i from (a:Cuidador)` |
 
@@ -77,6 +79,10 @@ En detalle:
   `+ - * / %`, `IS [NOT] NULL`, y las funciones `count` (también `count(*)`
   y `count(DISTINCT x)`), `sum`, `avg`, `min`, `max`, `id`/`elementId`
   y `type`.
+- **Condiciones de patrón:** `WHERE (a)-[:R]->(:L)`, `WHERE NOT (a)-[:R]->()`,
+  `EXISTS { (a)-[:R]->() }` (también con `MATCH` dentro) y
+  `exists((a)-[:R]->())` pasan a `exists(…)` de NQL: un salto desde una
+  variable del `MATCH`, con el otro extremo anónimo.
 - **Proyección:** `RETURN [DISTINCT]` con alias `AS` o `*`; `ORDER BY` con
   `ASC`/`DESC`; `SKIP`/`OFFSET` con `LIMIT`. Los agregados agrupan por las
   demás columnas, como en Cypher.
@@ -97,6 +103,7 @@ En detalle:
 | `RETURN n AS m`, `RETURN n, count(*)` | un nodo entero no lleva alias en NQL; agrupa por sus propiedades |
 | `` `un nombre` `` con espacios o símbolos | en NQL los nombres son letras, dígitos y `_` |
 | `EXPLAIN`, `PROFILE` | traducir con `to_nql` y correr `explain <nql>` |
+| `COUNT { … }`, `COLLECT { … }`; `EXISTS { … }` con `WHERE`, `RETURN` o varios patrones; una condición de patrón de dos saltos o con el otro extremo con nombre | el `exists` de NQL comprueba un salto desde una variable ligada |
 
 ## Dónde el resultado difiere de Cypher
 
@@ -119,7 +126,7 @@ Los null se ordenan como en Cypher: al final con `ASC`, al principio con
 
 ## Cobertura
 
-De las 994 consultas de lectura del TCK de openCypher 2024.3 que empiezan
+Contado antes de las condiciones de patrón (0.11.15): de las 994 consultas de lectura del TCK de openCypher 2024.3 que empiezan
 con `MATCH`, 237 se traducen y 231 de ellas corren en NQL. Las otras seis
 fallan con un error de NQL, por ejemplo un agregado en `ORDER BY` que no es
 columna. Los rechazos más comunes son `WITH` (284 consultas) y las variables

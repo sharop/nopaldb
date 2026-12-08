@@ -62,6 +62,8 @@ NQL is what `to_nql` returns, and the test runs it against a small zoo graph
 | `MATCH (a:Animal) WHERE a.edad IS NULL RETURN a.nombre` | `find a.nombre from (a:Animal) where !(a.edad != null)` |
 | `MATCH (a:Animal) WHERE a.nombre CONTAINS 'o' AND NOT a.nombre STARTS WITH 'l' RETURN a.nombre` | `find a.nombre from (a:Animal) where (a.nombre contains "o") and !(a.nombre starts with "l")` |
 | `MATCH (a:Animal) WHERE a.nombre ENDS WITH 'a' RETURN a.nombre` | `find a.nombre from (a:Animal) where a.nombre ends with "a"` |
+| `MATCH (a:Animal) WHERE NOT (:Cuidador)-[:CUIDA]->(a) RETURN a.nombre` | `find a.nombre from (a:Animal) where !(exists((:Cuidador)-[:CUIDA]->(a)))` |
+| `MATCH (a:Animal) WHERE EXISTS { (a)<-[:JUEGA_CON]-() } RETURN a.nombre` | `find a.nombre from (a:Animal) where exists((a)<-[:JUEGA_CON]-())` |
 | `MATCH (c:Cuidador)-[:CUIDA]->(a) RETURN c.nombre, count(DISTINCT a.zona) AS zonas` | `find c.nombre, count(distinct a.zona) as zonas from (c:Cuidador)-[:CUIDA]->(a)` |
 | `MATCH (a:Cuidador) RETURN a, id(a) AS i` | `find all(a), a.id as i from (a:Cuidador)` |
 
@@ -77,6 +79,10 @@ In detail:
   literal list, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `+ - * / %`,
   `IS [NOT] NULL`, and the functions `count` (also `count(*)` and
   `count(DISTINCT x)`), `sum`, `avg`, `min`, `max`, `id`/`elementId` and `type`.
+- **Pattern conditions:** `WHERE (a)-[:R]->(:L)`, `WHERE NOT (a)-[:R]->()`,
+  `EXISTS { (a)-[:R]->() }` (also with `MATCH` inside) and `exists((a)-[:R]->())`
+  become NQL `exists(…)`: one hop from a variable of the `MATCH`, the other
+  end anonymous.
 - **Projection:** `RETURN [DISTINCT]` with `AS` aliases or `*`; `ORDER BY`
   with `ASC`/`DESC`; `SKIP`/`OFFSET` with `LIMIT`. Aggregates group by the
   other columns, as in Cypher.
@@ -97,6 +103,7 @@ In detail:
 | `RETURN n AS m`, `RETURN n, count(*)` | a whole node has no alias in NQL; group by its properties |
 | `` `a name` `` with spaces or symbols | NQL names are letters, digits and `_` |
 | `EXPLAIN`, `PROFILE` | translate with `to_nql` and run `explain <nql>` |
+| `COUNT { … }`, `COLLECT { … }`; `EXISTS { … }` with `WHERE`, `RETURN` or several patterns; a pattern condition with two hops or a named other end | NQL `exists` checks one hop from a bound variable |
 
 ## Where the result differs from Cypher
 
@@ -118,7 +125,7 @@ Nulls sort as in Cypher: last with `ASC`, first with `DESC`.
 
 ## Coverage
 
-Of the 994 read-only queries in the openCypher 2024.3 TCK that start with
+Counted before pattern conditions were added (0.11.15): of the 994 read-only queries in the openCypher 2024.3 TCK that start with
 `MATCH`, 237 translate and 231 of those run in NQL. The other six fail
 with an NQL error, for example an aggregate in `ORDER BY` that is not a
 column. The most common rejections are `WITH` (284 queries) and path
