@@ -1514,7 +1514,7 @@ dependencies = [
 
 [[package]]
 name = "nopaldb"
-version = "0.11.14"
+version = "0.11.15"
 dependencies = [
  "anndists",
  "anyhow",
