@@ -4971,12 +4971,29 @@ impl Graph {
     }
 
     /// Inserta múltiples aristas en batch.
+    ///
+    /// Como [`Graph::add_edge`], cada extremo debe existir: si falta alguno
+    /// devuelve [`NopalError::NodeNotFound`] y no escribe ninguna arista del
+    /// lote.
     pub async fn add_edges_batch(&self, edges: Vec<Edge>) -> Result<Vec<EdgeId>> {
         // Single-writer apply: los lotes mutan adyacencia y no deben
         // interlevarse con otras aplicaciones físicas.
         let _gate = self.write_gate.lock().await;
         if edges.is_empty() {
             return Ok(Vec::new());
+        }
+
+        // Extremos: el mismo contrato que `apply_add_edge_at` (#485). Va
+        // antes de todo, esquema incluido, para que un lote con un extremo
+        // inexistente falle entero sin dejar rastro. Una lectura puntual por
+        // extremo distinto del lote.
+        let mut checked: HashSet<NodeId> = HashSet::with_capacity(edges.len());
+        for edge in &edges {
+            for id in [edge.source, edge.target] {
+                if checked.insert(id) && !self.storage.node_exists(id).await? {
+                    return Err(NopalError::NodeNotFound(id.to_string()));
+                }
+            }
         }
 
         // 0. Esquema: una `edge_exists` por arista (espejo de la lectura por
@@ -5606,6 +5623,10 @@ impl BulkLoader {
         if self.pending_edges.is_empty() {
             return Ok(());
         }
+        // Los nodos del mismo cargador primero: `add_edges_batch` exige que
+        // los extremos existan (#485) y el búfer de aristas puede llenarse
+        // antes que el de nodos.
+        self.flush_nodes().await?;
         let edges = std::mem::take(&mut self.pending_edges);
         let count = edges.len();
         self.graph.add_edges_batch(edges).await?;

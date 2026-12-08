@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`add_edges_batch` y el `BulkLoader` comprueban los extremos (#485).**
+  Aceptaban una arista con origen o destino inexistente. Esa arista contaba
+  en `edge_count()` pero ningún nodo la veía. `add_edge` ya la rechazaba.
+  - **Ahora:** un lote con un extremo inexistente devuelve `NodeNotFound`
+    y no escribe ninguna de sus aristas, ni en la adyacencia ni en el
+    esquema.
+  - **`BulkLoader`:** antes de cada lote de aristas escribe sus nodos
+    pendientes, porque el búfer de aristas puede llenarse antes que el de
+    nodos. Una carga con una arista mala falla en el `add_edge` que llena
+    el lote, o en `finish()`. Ese lote no se escribe; los lotes anteriores
+    y los nodos quedan escritos.
+  - **Bases existentes:** las aristas colgantes que ya existan no se tocan.
+    `export_package` y el intercambio Arrow las siguen exportando, y la
+    importación las rechaza nombrándolas.
+
 ## [0.11.13] - 2026-12-05
 
 ### Fixed

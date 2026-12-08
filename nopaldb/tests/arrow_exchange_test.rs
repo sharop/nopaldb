@@ -318,8 +318,9 @@ fn replace_text(table: &RecordBatch, name: &str, text: &str) -> RecordBatch {
     RecordBatch::try_new(table.schema(), columns).unwrap()
 }
 
-/// The bulk path (`add_edges_batch`) does not check endpoints, so a graph
-/// can hold an edge to a node that does not exist. The export writes the
+/// A base written by an older version can hold an edge to a node that does
+/// not exist (the bulk path did not check endpoints before #485; here it
+/// goes in through the raw storage primitive). The export writes the
 /// graph as it is (dropping the edge would lose data silently) and `decode`
 /// refuses it, naming the edge.
 #[tokio::test]
@@ -327,7 +328,7 @@ async fn an_edge_to_a_missing_node_is_exported_and_refused_by_decode() {
     let g = Graph::in_memory().await.unwrap();
     let a = g.add_node(Node::new("P")).await.unwrap();
     let ghost = uuid::Uuid::now_v7();
-    let [edge] = g.add_edges_batch(vec![Edge::new(a, ghost, "R")]).await.unwrap()[..] else {
+    let [edge] = g.storage().insert_edges_batch(&[Edge::new(a, ghost, "R")]).await.unwrap()[..] else {
         panic!("one edge")
     };
     let x = exchange::export(&g, None).await.unwrap();
