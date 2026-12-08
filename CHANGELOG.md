@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.15] - unreleased
+## [0.11.15] - 2026-12-08
 
 ### Added
 - **`exists(patrón)` y `not exists(patrón)` en el `where` de NQL (#489).**
