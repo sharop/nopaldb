@@ -299,10 +299,12 @@ async fn a_broken_package_is_refused_before_writing() {
     }
 
     // A package whose edge points outside it (written with the tables of a
-    // graph that holds one: the batch path does not check endpoints).
+    // graph that holds one: the graph API refuses such an edge since #485,
+    // so it goes in through the raw storage primitive, as in a base written
+    // by an older version).
     let g = Graph::in_memory().await.unwrap();
     let a = g.add_node(Node::new("P")).await.unwrap();
-    g.add_edges_batch(vec![Edge::new(a, uuid::Uuid::now_v7(), "R")]).await.unwrap();
+    g.storage().insert_edges_batch(&[Edge::new(a, uuid::Uuid::now_v7(), "R")]).await.unwrap();
     g.export_package(dir.path().join("colgante"), None).await.unwrap();
     let dst = Graph::in_memory().await.unwrap();
     let err = dst.import_package(dir.path().join("colgante"), OnConflict::Error).await.unwrap_err().to_string();

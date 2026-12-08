@@ -80,6 +80,12 @@ impl PyBulkLoader {
     /// Returns:
     ///     str: Edge UUID
     ///
+    /// Both endpoints must exist when the edge is written: in the graph or
+    /// added earlier to this loader. Edges are written in batches, so a
+    /// missing endpoint raises from the `add_edge` call that fills the
+    /// batch, or from `finish()`. That batch writes nothing, while earlier
+    /// batches stay written.
+    ///
     /// Example:
     ///     >>> edge_id = loader.add_edge(alice_id, bob_id, "KNOWS", {"since": 2020})
     #[pyo3(signature = (source, target, edge_type, properties=None))]

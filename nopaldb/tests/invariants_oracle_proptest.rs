@@ -100,9 +100,8 @@ enum Op {
     /// cerrado en #65: el batch ya no pisa la adyacencia RAM de ids
     /// existentes). Solo se deduplican ids repetidos dentro del lote.
     BatchNodes { slots: Vec<u128>, riego: i64 },
-    /// `add_edges_batch` — solo entre slots existentes: el path batch no
-    /// valida extremos (hueco semántico menor, distinto de H1–H4) y las
-    /// aristas fantasma no aportan nada a las invariantes estructurales.
+    /// `add_edges_batch` — solo entre slots existentes: desde #485 el path
+    /// batch rechaza extremos inexistentes (lo cubre `bulk_edge_endpoints_test`).
     BatchEdges { pairs: Vec<(u128, u128)>, etype: usize },
     /// Transacción con trabajo (nodo + arista) que se revierte: no debe
     /// dejar rastro estructural.
