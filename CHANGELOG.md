@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.14] - unreleased
+## [0.11.14] - 2026-12-08
 
 ### Fixed
 - **`add_edges_batch` y el `BulkLoader` comprueban los extremos (#485).**
