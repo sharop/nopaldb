@@ -782,6 +782,101 @@ impl PyGraph {
         Ok(Some(out.into()))
     }
 
+    /// One hop from `ids` along `edge_types` (0.11.16, #498), with a report
+    /// of what was not traversed. Use it to walk a graph step by step: the
+    /// `targets` of one step are the `ids` of the next.
+    ///
+    /// Unlike `neighborhood(ids, depth=1)`, a target that is also one of
+    /// `ids` counts (with B1 -CITES-> B2 and ids [B1, B2], B2 is a target),
+    /// each traversed edge says which source led to which target, and the
+    /// report says why a step came out short: a source with no edge that
+    /// passes, a source never expanded because `max_targets` filled, edges
+    /// left unexamined by `max_edges_per_node`, targets dropped by
+    /// `target_labels` or `within`, and ids that do not exist.
+    ///
+    /// `edge_types` must not be empty. `direction` is "out" (default), "in"
+    /// or "both"; with "both" an edge between two sources comes out once from
+    /// each. `edge_ids` / `edge_where` filter edges as in `neighborhood`;
+    /// `within` = [ids] restricts targets, not sources; `max_targets` caps
+    /// distinct targets; `max_edges_per_node` caps the edges that pass, per
+    /// source (as in `neighborhood`). `ids_unread` counts edge ids left
+    /// unexamined by that cap; with a type or property filter it does not
+    /// say how many would have passed (knowing it means reading them).
+    /// Deterministic: everything comes in the order of `ids`, then adjacency
+    /// order. Runs with the GIL released.
+    ///
+    /// Returns:
+    ///     dict: {"edges": [{"source": id, "target": id, "edge": edge dict}],
+    ///     "targets": [node dicts, distinct, first-seen order],
+    ///     "sources": [{"source", "expanded", "edges_passed", "edges_kept",
+    ///     "ids_unread"}], "missing_sources": [ids], "rejected_by_label":
+    ///     [ids], "rejected_by_within": [ids], "truncated": bool}
+    ///
+    /// Example:
+    ///     >>> step = graph.run_step(anchor_ids, ["DIRECTED_BY"])
+    ///     >>> nxt = graph.run_step([n["id"] for n in step["targets"]], ["BORN_IN"])
+    #[pyo3(signature = (ids, edge_types, direction="out", target_labels=None, within=None, edge_ids=None, edge_where=None, max_targets=1000, max_edges_per_node=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn run_step(
+        &self,
+        py: Python<'_>,
+        ids: Vec<String>,
+        edge_types: Vec<String>,
+        direction: &str,
+        target_labels: Option<Vec<String>>,
+        within: Option<Vec<String>>,
+        edge_ids: Option<Vec<String>>,
+        edge_where: Option<Bound<'_, PyDict>>,
+        max_targets: usize,
+        max_edges_per_node: Option<usize>,
+    ) -> PyResult<Py<PyDict>> {
+        let graph = self.graph()?;
+        let ids = ids.iter().map(|s| parse_uuid(s, "node")).collect::<PyResult<Vec<_>>>()?;
+        let mut q = crate::StepQuery::new(ids, edge_types);
+        q.direction = parse_direction(direction)?;
+        q.target_labels = target_labels;
+        q.within = within_from_py(within)?;
+        q.edge_filter = edge_filter_from_py(edge_ids, edge_where.as_ref())?;
+        q.max_targets = max_targets;
+        q.max_edges_per_node = max_edges_per_node;
+        let r = to_py_result(crate::python::runtime::block_on(py, async move { graph.run_step(q).await }))?;
+
+        let ids_list = |v: &[crate::NodeId]| -> PyResult<Bound<'_, PyList>> {
+            PyList::new(py, v.iter().map(|id| id.to_string()))
+        };
+        let edges = PyList::empty(py);
+        for e in &r.edges {
+            let d = PyDict::new(py);
+            d.set_item("source", e.source.to_string())?;
+            d.set_item("target", e.target.to_string())?;
+            d.set_item("edge", edge_to_pydict(py, &e.edge)?)?;
+            edges.append(d)?;
+        }
+        let targets = PyList::empty(py);
+        for n in &r.targets {
+            targets.append(node_to_pydict(py, n)?)?;
+        }
+        let sources = PyList::empty(py);
+        for o in &r.sources {
+            let d = PyDict::new(py);
+            d.set_item("source", o.source.to_string())?;
+            d.set_item("expanded", o.expanded)?;
+            d.set_item("edges_passed", o.edges_passed)?;
+            d.set_item("edges_kept", o.edges_kept)?;
+            d.set_item("ids_unread", o.ids_unread)?;
+            sources.append(d)?;
+        }
+        let out = PyDict::new(py);
+        out.set_item("edges", edges)?;
+        out.set_item("targets", targets)?;
+        out.set_item("sources", sources)?;
+        out.set_item("missing_sources", ids_list(&r.missing_sources)?)?;
+        out.set_item("rejected_by_label", ids_list(&r.rejected_by_label)?)?;
+        out.set_item("rejected_by_within", ids_list(&r.rejected_by_within)?)?;
+        out.set_item("truncated", r.truncated)?;
+        Ok(out.into())
+    }
+
     /// Execute any NQL statement and return a unified result.
     fn execute_nql(&self, py: Python<'_>, query: &str) -> PyResult<PyNqlResult> {
         let graph = self.graph()?;

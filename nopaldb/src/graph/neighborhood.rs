@@ -191,6 +191,22 @@ impl Graph {
         filter: Option<&EdgeFilter>,
         cap: Option<usize>,
     ) -> Result<Vec<Edge>> {
+        Ok(self.adjacent_edges_counted(id, direction, edge_types, filter, cap).await?.0)
+    }
+
+    /// [`Graph::adjacent_edges`] más cuántos ids de arista (de los que deja
+    /// pasar `filter` por id) quedaron sin examinar porque `cap` se llenó
+    /// (#498). Con un filtro de tipo o de propiedad no se sabe cuántos de
+    /// ellos habrían pasado: saberlo obligaría a leerlos, que es lo que el
+    /// tope evita.
+    pub(crate) async fn adjacent_edges_counted(
+        &self,
+        id: NodeId,
+        direction: Direction,
+        edge_types: Option<&[String]>,
+        filter: Option<&EdgeFilter>,
+        cap: Option<usize>,
+    ) -> Result<(Vec<Edge>, usize)> {
         let passes = |e: &Edge| {
             edge_types.is_none_or(|t| t.contains(&e.edge_type)) && filter.is_none_or(|f| f.matches(e))
         };
@@ -203,25 +219,30 @@ impl Graph {
             Some(k) if filtered => {
                 let mut out = Vec::new();
                 if k == 0 {
-                    return Ok(out);
+                    return Ok((out, ids.len()));
                 }
+                let mut examined = 0;
                 for chunk in ids.chunks(k.max(EDGE_READ_CHUNK)) {
-                    for edge in self.get_edges(chunk).await?.into_iter().flatten() {
-                        if passes(&edge) {
+                    for edge in self.get_edges(chunk).await? {
+                        examined += 1;
+                        if let Some(edge) = edge
+                            && passes(&edge)
+                        {
                             out.push(edge);
                             if out.len() == k {
-                                return Ok(out);
+                                return Ok((out, ids.len() - examined));
                             }
                         }
                     }
                 }
-                Ok(out)
+                Ok((out, 0))
             }
             _ => {
+                let unread = cap.map_or(0, |k| ids.len().saturating_sub(k));
                 if let Some(k) = cap {
                     ids.truncate(k);
                 }
-                Ok(self.get_edges(&ids).await?.into_iter().flatten().filter(passes).collect())
+                Ok((self.get_edges(&ids).await?.into_iter().flatten().filter(passes).collect(), unread))
             }
         }
     }

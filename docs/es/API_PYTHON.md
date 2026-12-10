@@ -159,6 +159,28 @@ sale de los rangos y es casi plano. `n=2` se ajustó con preguntas que nombran
 una o dos entidades; `"relative"` y `"gap"` dan menos anclas y más limpias,
 no mejores. Detalle en [Hybrid search](../HYBRID_SEARCH.md#anchors-from-a-text).
 
+## Un salto con reporte
+
+`run_step` (0.11.16) recorre un salto desde `ids` por los tipos de relación
+dados y dice qué no recorrió. Cada arista viene como `{"source", "target",
+"edge"}`; los destinos distintos son los `ids` del paso siguiente, y
+`sources` dice por origen si se expandió, cuántas aristas pasaron, cuántas
+llegaron a un destino aceptado y cuántos ids dejó sin examinar
+`max_edges_per_node`. A diferencia de `neighborhood(ids, depth=1)`, un
+destino que también es origen cuenta.
+
+```python
+paso = graph.run_step([l1, l2], ["CITA"])                         # L1 -CITA-> L2: L2 es destino
+autores = graph.run_step([n["id"] for n in paso["targets"]], ["ESCRITO_POR"])
+paso = graph.run_step(ids, ["CITA"], target_labels=["Libro"], within=universo,
+                      edge_where={"fuente": ["f1"]}, max_targets=200, max_edges_per_node=64)
+paso["missing_sources"], paso["rejected_by_label"], paso["rejected_by_within"], paso["truncated"]
+```
+
+`edge_types` no puede ir vacío. Con un filtro de tipo o de propiedad,
+`ids_unread` no dice cuántas de esas aristas habrían pasado: saberlo
+obligaría a leerlas, que es lo que el tope evita.
+
 ## Stats y ciclo de vida
 
 ```python
