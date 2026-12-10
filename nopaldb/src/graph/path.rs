@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Direction, Graph};
+use super::{CandidateSet, Direction, EdgeFilter, Graph};
 use crate::error::Result;
 use crate::types::{Edge, Node, NodeId};
 
@@ -31,11 +31,20 @@ pub struct PathOptions {
     /// Máximo de saltos; un camino más largo cuenta como inexistente.
     /// `None` = sin límite.
     pub max_depth: Option<usize>,
+    /// Solo caminos dentro de este conjunto de nodos (#493, 0.11.16),
+    /// extremos incluidos: si `start` o `target` quedan fuera no hay camino.
+    /// A diferencia de las semillas de `neighborhood`, los extremos no
+    /// quedan exentos: un camino que empieza fuera del conjunto no está
+    /// dentro de él. `None` = sin restricción.
+    pub within: Option<CandidateSet>,
+    /// Solo aristas que pasan este filtro (#493, 0.11.16). Un conjunto
+    /// vacío no deja pasar ninguna; `None` = todas.
+    pub edge_filter: Option<EdgeFilter>,
 }
 
 impl Default for PathOptions {
     fn default() -> Self {
-        Self { direction: Direction::Outgoing, edge_types: None, max_depth: None }
+        Self { direction: Direction::Outgoing, edge_types: None, max_depth: None, within: None, edge_filter: None }
     }
 }
 
@@ -75,6 +84,11 @@ impl Graph {
         target: NodeId,
         opts: &PathOptions,
     ) -> Result<Option<GraphPath>> {
+        if let Some(within) = &opts.within
+            && !(within.contains(&start) && within.contains(&target))
+        {
+            return Ok(None);
+        }
         let ends = self.get_nodes(&[start, target]).await?;
         if ends.iter().any(Option::is_none) {
             return Ok(None);
@@ -92,14 +106,14 @@ impl Graph {
             depth += 1;
             let mut next = Vec::new();
             for src in std::mem::take(&mut frontier) {
-                let edge_ids = self.adjacent_edge_ids(src, opts.direction, None).await;
-                for edge in self.get_edges(&edge_ids).await?.into_iter().flatten() {
-                    if let Some(types) = &opts.edge_types
-                        && !types.contains(&edge.edge_type)
-                    {
+                let edges = self
+                    .adjacent_edges(src, opts.direction, opts.edge_types.as_deref(), opts.edge_filter.as_ref(), None)
+                    .await?;
+                for edge in edges {
+                    let other = if edge.source == src { edge.target } else { edge.source };
+                    if opts.within.as_ref().is_some_and(|w| !w.contains(&other)) {
                         continue;
                     }
-                    let other = if edge.source == src { edge.target } else { edge.source };
                     if !seen.insert(other) {
                         continue;
                     }

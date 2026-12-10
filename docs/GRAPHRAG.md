@@ -38,7 +38,19 @@ context = render(chunks, ctx["nodes"], ctx["edges"])
   filtered by type before their target is read; a node whose label is
   filtered out is neither returned nor expanded; `max_nodes` caps the result
   (`truncated` tells you) and `max_edges_per_node` is the brake on a
-  super-node. `neighbors(id)` and `degree(id)` are the one-hop shortcuts.
+  super-node: it counts the first edges, in adjacency order, that pass the
+  edge filters (until 0.11.15 it cut before the type filter). `neighbors(id)`
+  and `degree(id)` are the one-hop shortcuts.
+- **Filtering edges (0.11.16):** `within=ids` restricts nodes, not edges: an
+  edge between two nodes of `within` is returned. When each relation records
+  where it came from (the source it was extracted from, say), walk only some
+  of them with `edge_where={"source": ["s1", "s2"]}` (the property must have
+  one of the values; an edge without it does not pass) or
+  `edge_ids=[...]`. The filter applies during the walk, so a node reached
+  only through excluded edges is not returned, and PPR scores come from the
+  filtered subgraph. An empty list lets nothing through. `shortest_path`
+  takes the same `edge_ids`/`edge_where` and also `within`, endpoints
+  included.
 - **Ranking the expansion (0.6.10):** with `max_nodes` cutting, BFS keeps
   whatever comes first in level order. `rank="ppr"` keeps the most relevant
   nodes instead: the BFS gathers up to `candidate_factor × max_nodes`

@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Filtro de aristas en `neighborhood` y `shortest_path` (#493).** `within`
+  acota los nodos de un recorrido, no las aristas: una arista entre dos nodos
+  permitidos salía igual. Ahora se pueden recorrer solo algunas aristas:
+  - **Rust:** `EdgeFilter::ids(..)` (solo esas aristas) y
+    `EdgeFilter::property_in(clave, valores)` (la propiedad tiene uno de los
+    valores), combinables con `.and(..)`. Campos nuevos
+    `ExpandOptions.edge_filter` y `PathOptions.edge_filter`.
+  - **Python:** `neighborhood(..., edge_ids=None, edge_where=None)` y
+    `shortest_path(..., edge_ids=None, edge_where=None)`, con
+    `edge_where={"fuente": ["f1", "f2"]}`.
+  - **Semántica:** el filtro se aplica durante el recorrido, así que un nodo
+    al que solo se llega por aristas excluidas no aparece, y con
+    `rank="ppr"` los scores salen del subgrafo filtrado. Un conjunto vacío no
+    deja pasar ninguna arista, y una arista sin la propiedad pedida tampoco.
+    Los valores se comparan exactos (`1` no es `1.0`).
+- **`within` en `shortest_path` (#493).** `PathOptions.within` y Python
+  `shortest_path(..., within=[ids])` mantienen todo el camino dentro del
+  conjunto, extremos incluidos: si `a` o `b` quedan fuera, no hay camino.
+
+### Changed
+- **`ExpandOptions` y `PathOptions` tienen campos nuevos** (`edge_filter`, y
+  `within` en `PathOptions`). El código que las construye con todos los
+  campos deja de compilar; basta con añadir `..Default::default()`.
+
 ### Fixed
 - **`max_edges_per_node` cortaba antes de filtrar por `edge_types` (#493).**
   En un nodo cuyas primeras aristas eran de otro tipo, el vecino por el tipo

@@ -6,6 +6,7 @@ pub(crate) mod unique;
 pub mod stats;
 pub mod neighborhood;
 pub mod path;
+pub mod edge_filter;
 pub mod communities;
 // Bajo `embeddings-index` y no solo `hybrid`: la ruta vectorial con filtro
 // de etiqueta (`knn_in_filter`) la usa también `similar_to` (#174b). Lo que
@@ -21,6 +22,7 @@ pub use view::{GraphView, Subgraph};
 pub use upsert::{LinkSpec, UpsertOutcome, UpsertRequest, UPSERT_TX_ROWS};
 pub use neighborhood::{ExpandOptions, Neighborhood, Rank};
 pub use path::{GraphPath, PathOptions};
+pub use edge_filter::EdgeFilter;
 pub use stats::{
     GcAutoSummary, GcRun, GcSection, GraphSection, IndexSection, OpenPhasesMs, Progress,
     ProgressCallback, RecoverySection, StatsReport, StorageSection, WalSection,

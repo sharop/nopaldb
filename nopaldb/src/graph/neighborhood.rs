@@ -33,7 +33,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Direction, Graph};
+use super::{Direction, EdgeFilter, Graph};
 use crate::error::Result;
 use crate::types::{Edge, EdgeId, Node, NodeId};
 
@@ -87,8 +87,8 @@ pub struct ExpandOptions {
     /// expansión para y `truncated` queda en `true`.
     pub max_nodes: usize,
     /// Tope de aristas consideradas por nodo: las primeras, en orden de
-    /// adyacencia, que pasan `edge_types` (antes de 0.11.16 se cortaba antes
-    /// de filtrar, #493). Es el freno ante un supernodo: `max_nodes` corta
+    /// adyacencia, que pasan `edge_types` y `edge_filter` (antes de 0.11.16
+    /// se cortaba antes de filtrar por tipo, #493). Es el freno ante un supernodo: `max_nodes` corta
     /// nodos, no aristas leídas. Sin filtro no se lee ninguna arista de más;
     /// con un filtro muy selectivo puede leerse la adyacencia entera.
     pub max_edges_per_node: Option<usize>,
@@ -98,7 +98,14 @@ pub struct ExpandOptions {
     /// no entra ni se expande, como con `labels`, y las semillas tampoco se
     /// filtran. Se comprueba antes de leer el nodo, así que es más barato
     /// que `labels`. `None` (o `CandidateSet::All`) = sin restricción.
+    /// Restringe nodos, no aristas: una arista entre dos nodos permitidos
+    /// pasa salvo que la excluya `edge_filter`.
     pub within: Option<super::CandidateSet>,
+    /// Solo se recorren las aristas que pasan este filtro (#493, 0.11.16).
+    /// Se aplica durante el recorrido: un nodo al que solo se llega por
+    /// aristas excluidas no entra, y con PPR los scores salen del subgrafo
+    /// filtrado. Un conjunto vacío no deja pasar ninguna; `None` = todas.
+    pub edge_filter: Option<EdgeFilter>,
 }
 
 impl Default for ExpandOptions {
@@ -111,6 +118,7 @@ impl Default for ExpandOptions {
             max_edges_per_node: None,
             rank: Rank::Bfs,
             within: None,
+            edge_filter: None,
         }
     }
 }
@@ -162,8 +170,9 @@ impl Graph {
         ids
     }
 
-    /// Aristas incidentes a `id` que pasan `edge_types`, en orden de
-    /// adyacencia. Con `cap`, las primeras `cap` que pasan.
+    /// Aristas incidentes a `id` que pasan `edge_types` y `filter`, en orden
+    /// de adyacencia. Con `cap`, las primeras `cap` que pasan. Los ids que
+    /// `filter` excluye se descartan sin leer la arista.
     ///
     /// El tope cuenta aristas que pasan el filtro, no aristas leídas. Hasta
     /// 0.11.15 se cortaba la lista de ids y luego se filtraba por tipo: en
@@ -179,11 +188,17 @@ impl Graph {
         id: NodeId,
         direction: Direction,
         edge_types: Option<&[String]>,
+        filter: Option<&EdgeFilter>,
         cap: Option<usize>,
     ) -> Result<Vec<Edge>> {
-        let passes = |e: &Edge| edge_types.is_none_or(|t| t.contains(&e.edge_type));
-        let filtered = edge_types.is_some();
+        let passes = |e: &Edge| {
+            edge_types.is_none_or(|t| t.contains(&e.edge_type)) && filter.is_none_or(|f| f.matches(e))
+        };
+        let filtered = edge_types.is_some() || filter.is_some_and(EdgeFilter::needs_edge);
         let mut ids = self.adjacent_edge_ids(id, direction, None).await;
+        if let Some(f) = filter {
+            ids.retain(|e| f.allows_id(e));
+        }
         match cap {
             Some(k) if filtered => {
                 let mut out = Vec::new();
@@ -296,7 +311,7 @@ impl Graph {
                 //    y antes del tope por nodo.
                 let mut pending: Vec<(Edge, NodeId)> = Vec::new();
                 let edges = self
-                    .adjacent_edges(src, opts.direction, opts.edge_types.as_deref(), opts.max_edges_per_node)
+                    .adjacent_edges(src, opts.direction, opts.edge_types.as_deref(), opts.edge_filter.as_ref(), opts.max_edges_per_node)
                     .await?;
                 for edge in edges {
                     let other = if edge.source == src { edge.target } else { edge.source };

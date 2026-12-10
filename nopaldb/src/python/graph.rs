@@ -612,8 +612,17 @@ impl PyGraph {
     /// adjacency order, that pass the edge filters (the brake on a
     /// super-node; until 0.11.15 it cut before filtering by type). `within` = [ids] restricts the walk to that set, like
     /// `labels` (a node outside is neither returned nor expanded; seeds are
-    /// not filtered), checked before the node is read. Runs with the GIL
-    /// released.
+    /// not filtered), checked before the node is read. `within` restricts
+    /// nodes, not edges: an edge between two nodes of `within` is returned.
+    ///
+    /// Edge filter (0.11.16, #493): `edge_ids` = [edge ids] walks only those
+    /// edges; `edge_where` = {"key": [allowed values]} walks only edges whose
+    /// property `key` has one of the values (several keys: all must hold).
+    /// An edge without the property does not pass, and an empty list lets no
+    /// edge through. The filter applies during the walk: a node reached only
+    /// through excluded edges is not returned, and PPR scores come from the
+    /// filtered subgraph. Values compare exactly (1 is not 1.0). Runs with
+    /// the GIL released.
     ///
     /// rank="ppr" (0.6.10, #176): when the neighbourhood does not fit in
     /// `max_nodes`, keep the most relevant nodes instead of BFS order. The BFS
@@ -633,7 +642,7 @@ impl PyGraph {
     ///     >>> hits = graph.search_hybrid(text=q, vector=v, model="m", k=10)
     ///     >>> ctx = graph.neighborhood([h["node_id"] for h in hits], depth=1,
     ///     ...                          edge_types=["MENTIONS"], max_nodes=200)
-    #[pyo3(signature = (ids, depth=1, direction="out", edge_types=None, labels=None, max_nodes=1000, max_edges_per_node=None, rank="bfs", alpha=0.15, iterations=20, candidate_factor=5, seed_weights=None, within=None))]
+    #[pyo3(signature = (ids, depth=1, direction="out", edge_types=None, labels=None, max_nodes=1000, max_edges_per_node=None, rank="bfs", alpha=0.15, iterations=20, candidate_factor=5, seed_weights=None, within=None, edge_ids=None, edge_where=None))]
     #[allow(clippy::too_many_arguments)]
     fn neighborhood(
         &self,
@@ -651,17 +660,13 @@ impl PyGraph {
         candidate_factor: usize,
         seed_weights: Option<std::collections::HashMap<String, f64>>,
         within: Option<Vec<String>>,
+        edge_ids: Option<Vec<String>>,
+        edge_where: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Py<PyDict>> {
         let graph = self.graph()?;
         let ids = ids.iter().map(|s| parse_uuid(s, "node")).collect::<PyResult<Vec<_>>>()?;
-        let within = match within {
-            Some(list) => Some(
-                list.iter()
-                    .map(|s| parse_uuid(s, "within"))
-                    .collect::<PyResult<crate::CandidateSet>>()?,
-            ),
-            None => None,
-        };
+        let within = within_from_py(within)?;
+        let edge_filter = edge_filter_from_py(edge_ids, edge_where.as_ref())?;
         let rank = match rank {
             "bfs" => crate::Rank::Bfs,
             "ppr" => {
@@ -684,7 +689,7 @@ impl PyGraph {
                 )))
             }
         };
-        let opts = crate::ExpandOptions { direction: parse_direction(direction)?, edge_types, labels, max_nodes, max_edges_per_node, rank, within };
+        let opts = crate::ExpandOptions { direction: parse_direction(direction)?, edge_types, labels, max_nodes, max_edges_per_node, rank, within, edge_filter };
         let nb = to_py_result(crate::python::runtime::block_on(py, async move { graph.neighborhood(&ids, depth, &opts).await }))?;
         let out = PyDict::new(py);
         let nodes = PyList::empty(py);
@@ -719,7 +724,12 @@ impl PyGraph {
     /// none). Among paths of the same length it returns the first the BFS
     /// reaches, which depends on adjacency (insertion) order. Each edge is
     /// returned as stored: with "in" or "both" its source may be the later
-    /// node of the path. Runs with the GIL released.
+    /// node of the path.
+    ///
+    /// `within` (0.11.16, #493) = [ids] keeps the whole path inside that set,
+    /// `a` and `b` included: if either is outside, there is no path.
+    /// `edge_ids` and `edge_where` filter edges as in `neighborhood`. Runs
+    /// with the GIL released.
     ///
     /// Returns:
     ///     dict | None: {"nodes": [node dicts, a to b], "edges": [edge
@@ -730,7 +740,8 @@ impl PyGraph {
     /// Example:
     ///     >>> p = graph.shortest_path(a, b, edge_types=["KNOWS"], direction="both")
     ///     >>> [e["type"] for e in p["edges"]] if p else None
-    #[pyo3(signature = (a, b, edge_types=None, direction="out", max_depth=None))]
+    #[pyo3(signature = (a, b, edge_types=None, direction="out", max_depth=None, within=None, edge_ids=None, edge_where=None))]
+    #[allow(clippy::too_many_arguments)]
     fn shortest_path(
         &self,
         py: Python<'_>,
@@ -739,10 +750,19 @@ impl PyGraph {
         edge_types: Option<Vec<String>>,
         direction: &str,
         max_depth: Option<usize>,
+        within: Option<Vec<String>>,
+        edge_ids: Option<Vec<String>>,
+        edge_where: Option<Bound<'_, PyDict>>,
     ) -> PyResult<Option<Py<PyDict>>> {
         let graph = self.graph()?;
         let (a, b) = (parse_uuid(a, "a")?, parse_uuid(b, "b")?);
-        let opts = crate::PathOptions { direction: parse_direction(direction)?, edge_types, max_depth };
+        let opts = crate::PathOptions {
+            direction: parse_direction(direction)?,
+            edge_types,
+            max_depth,
+            within: within_from_py(within)?,
+            edge_filter: edge_filter_from_py(edge_ids, edge_where.as_ref())?,
+        };
         let path = to_py_result(crate::python::runtime::block_on(py, async move {
             graph.shortest_path_between(a, b, &opts).await
         }))?;
@@ -2963,4 +2983,45 @@ fn jsonld_context(py: Python<'_>, context: Option<&Bound<'_, PyAny>>) -> PyResul
     serde_json::from_str(&text)
         .map(Some)
         .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("context is not JSON: {e}")))
+}
+
+/// `edge_ids` y `edge_where` de Python → `EdgeFilter` (#493). `None` en
+/// los dos (o `edge_where={}` sin `edge_ids`) = sin filtro. Una lista vacía
+/// no deja pasar ninguna arista. Cada valor de `edge_where` es una lista o
+/// tupla de valores permitidos; un escalar es un error, para que un `str`
+/// no se tome por una lista de caracteres.
+fn edge_filter_from_py(
+    edge_ids: Option<Vec<String>>,
+    edge_where: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Option<crate::EdgeFilter>> {
+    let mut filter: Option<crate::EdgeFilter> = None;
+    if let Some(ids) = edge_ids {
+        let ids = ids.iter().map(|s| parse_uuid(s, "edge_ids")).collect::<PyResult<Vec<_>>>()?;
+        filter = Some(crate::EdgeFilter::ids(ids));
+    }
+    if let Some(dict) = edge_where {
+        for (key, values) in dict.iter() {
+            let key: String = key.extract()?;
+            let values = match super::pyany_to_property(&values)? {
+                crate::PropertyValue::List(items) => items,
+                _ => {
+                    return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(format!(
+                        "edge_where[{key:?}] must be a list or tuple of allowed values"
+                    )))
+                }
+            };
+            let cond = crate::EdgeFilter::property_in(key, values);
+            filter = Some(match filter {
+                Some(f) => f.and(cond),
+                None => cond,
+            });
+        }
+    }
+    Ok(filter)
+}
+
+fn within_from_py(within: Option<Vec<String>>) -> PyResult<Option<crate::CandidateSet>> {
+    within
+        .map(|list| list.iter().map(|s| parse_uuid(s, "within")).collect::<PyResult<crate::CandidateSet>>())
+        .transpose()
 }
