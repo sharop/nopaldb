@@ -302,6 +302,8 @@ class Graph:
         candidate_factor: int = 5,
         seed_weights: Optional[dict[str, float]] = None,
         within: Optional[list[str]] = None,
+        edge_ids: Optional[list[str]] = None,
+        edge_where: Optional[dict[str, list[Property]]] = None,
     ) -> NeighborhoodResult: ...
     def shortest_path(
         self,
@@ -310,6 +312,9 @@ class Graph:
         edge_types: Optional[list[str]] = None,
         direction: str = "out",
         max_depth: Optional[int] = None,
+        within: Optional[list[str]] = None,
+        edge_ids: Optional[list[str]] = None,
+        edge_where: Optional[dict[str, list[Property]]] = None,
     ) -> Optional[PathResult]: ...
 
     # ── Idempotent upsert (M1-4) ────────────────────────────────────
