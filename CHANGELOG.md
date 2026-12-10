@@ -46,6 +46,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ids dejó sin examinar el tope por nodo; aparte, los orígenes inexistentes
     y los destinos descartados por etiqueta o por `within`. Un destino que
     también es origen cuenta. Orden determinista.
+- **`probe`: qué tipos de relación rodean a un conjunto de nodos (#500).**
+  `get_schema()` da los tipos de todo el grafo; para elegir los `edge_types`
+  de `run_step` hace falta saber cuáles tocan a unos nodos concretos.
+  - **Rust:** `Graph::probe(ProbeQuery) -> ProbeReport`, con
+    `ProbeQuery::new(from)` (`#[non_exhaustive]`; dirección `Both` por
+    defecto, `edge_filter`, `max_edges_per_node` y `neighbor_labels`).
+  - **Python:** `probe(ids, direction="both", ...)`.
+  - **Resultado:** una fila por (tipo, dirección) con aristas, nodos del
+    conjunto que la tienen y vecinos distintos; con `neighbor_labels`, las
+    etiquetas de esos vecinos. Una arista entre dos nodos del conjunto cuenta
+    desde cada lado. Orden determinista.
+  - **Costo:** la adyacencia en memoria no guarda el tipo, así que se lee
+    cada arista incidente; las etiquetas leen además cada vecino distinto.
+    Con `max_edges_per_node` los conteos son cotas inferiores y `truncated`
+    lo dice.
 
 ### Changed
 - **`ExpandOptions` y `PathOptions` tienen campos nuevos** (`edge_filter`, y
