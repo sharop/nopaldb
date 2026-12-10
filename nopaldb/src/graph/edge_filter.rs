@@ -23,6 +23,14 @@
 //! La igualdad de valores es la de [`PropertyValue`]: `Int(1)` no es igual a
 //! `Float(1.0)`.
 //!
+//! **Costo.** Los valores de texto y enteros se guardan en conjuntos con
+//! hash, así que comprobar una arista no depende de cuántos valores se
+//! permitan (una lista de miles de documentos cuesta lo mismo que una de
+//! diez). Los demás tipos (flotantes, booleanos, listas, objetos, bytes) se
+//! comparan uno por uno: `PropertyValue` no implementa `Hash` porque los
+//! flotantes no lo admiten, y en la práctica esos filtros llevan pocos
+//! valores.
+//!
 //! Los campos son privados para poder añadir predicados sin otro cambio de
 //! API (lo reutilizan `run_step` y el universo de NQL).
 
@@ -37,7 +45,48 @@ pub struct EdgeFilter {
     ids: Option<HashSet<EdgeId>>,
     /// Cada `(clave, valores)` exige que la propiedad exista y valga uno de
     /// los valores.
-    property_in: Vec<(String, Vec<PropertyValue>)>,
+    property_in: Vec<(String, ValueSet)>,
+}
+
+/// Valores permitidos de una propiedad: texto y enteros con hash, el resto
+/// en una lista (ver el doc del módulo).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ValueSet {
+    strings: HashSet<String>,
+    ints: HashSet<i64>,
+    others: Vec<PropertyValue>,
+}
+
+impl FromIterator<PropertyValue> for ValueSet {
+    fn from_iter<I: IntoIterator<Item = PropertyValue>>(iter: I) -> Self {
+        let mut set = ValueSet::default();
+        for v in iter {
+            match v {
+                PropertyValue::String(s) => {
+                    set.strings.insert(s);
+                }
+                PropertyValue::Int(i) => {
+                    set.ints.insert(i);
+                }
+                other => {
+                    if !set.others.contains(&other) {
+                        set.others.push(other);
+                    }
+                }
+            }
+        }
+        set
+    }
+}
+
+impl ValueSet {
+    fn contains(&self, v: &PropertyValue) -> bool {
+        match v {
+            PropertyValue::String(s) => self.strings.contains(s),
+            PropertyValue::Int(i) => self.ints.contains(i),
+            other => self.others.contains(other),
+        }
+    }
 }
 
 impl EdgeFilter {
@@ -116,6 +165,40 @@ mod tests {
         let e = edge(&[("n", PropertyValue::Int(1))]);
         assert!(EdgeFilter::property_in("n", [PropertyValue::Int(1)]).matches(&e));
         assert!(!EdgeFilter::property_in("n", [PropertyValue::Float(1.0)]).matches(&e));
+    }
+
+    #[test]
+    fn value_set_keeps_exact_equality_across_types() {
+        let f = EdgeFilter::property_in(
+            "v",
+            [
+                PropertyValue::String("1".into()),
+                PropertyValue::Int(2),
+                PropertyValue::Float(3.0),
+                PropertyValue::Bool(true),
+                PropertyValue::List(vec![PropertyValue::Int(4)]),
+            ],
+        );
+        let pass = |v: PropertyValue| f.matches(&edge(&[("v", v)]));
+        assert!(pass(PropertyValue::String("1".into())));
+        assert!(!pass(PropertyValue::Int(1)), "\"1\" is not 1");
+        assert!(pass(PropertyValue::Int(2)));
+        assert!(!pass(PropertyValue::Float(2.0)), "2 is not 2.0");
+        assert!(!pass(PropertyValue::String("2".into())));
+        assert!(pass(PropertyValue::Float(3.0)));
+        assert!(!pass(PropertyValue::Int(3)));
+        assert!(pass(PropertyValue::Bool(true)));
+        assert!(!pass(PropertyValue::Bool(false)));
+        assert!(pass(PropertyValue::List(vec![PropertyValue::Int(4)])));
+        assert!(!pass(PropertyValue::Null));
+    }
+
+    #[test]
+    fn a_large_allowed_set_matches_exactly() {
+        let allowed: Vec<PropertyValue> = (0..20_000).map(|i| PropertyValue::String(format!("doc-{i}"))).collect();
+        let f = EdgeFilter::property_in("fuente", allowed);
+        assert!(f.matches(&edge(&[("fuente", PropertyValue::String("doc-19999".into()))])));
+        assert!(!f.matches(&edge(&[("fuente", PropertyValue::String("doc-20000".into()))])));
     }
 
     #[test]

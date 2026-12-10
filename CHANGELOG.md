@@ -24,7 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     al que solo se llega por aristas excluidas no aparece, y con
     `rank="ppr"` los scores salen del subgrafo filtrado. Un conjunto vacío no
     deja pasar ninguna arista, y una arista sin la propiedad pedida tampoco.
-    Los valores se comparan exactos (`1` no es `1.0`).
+    Los valores se comparan exactos (`1` no es `1.0`). Los de texto y los
+    enteros se buscan por hash, así que una lista de miles de valores
+    permitidos cuesta lo mismo por arista que una de diez.
 - **`within` en `shortest_path` (#493).** `PathOptions.within` y Python
   `shortest_path(..., within=[ids])` mantienen todo el camino dentro del
   conjunto, extremos incluidos: si `a` o `b` quedan fuera, no hay camino.
