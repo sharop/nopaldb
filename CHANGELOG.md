@@ -30,6 +30,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`within` en `shortest_path` (#493).** `PathOptions.within` y Python
   `shortest_path(..., within=[ids])` mantienen todo el camino dentro del
   conjunto, extremos incluidos: si `a` o `b` quedan fuera, no hay camino.
+- **`run_step`: un salto con reporte de lo no recorrido (#498).** Para
+  recorrer un grafo paso a paso, `neighborhood(ids, depth=1)` respondía poco
+  cuando el resultado salía corto: un destino que también es semilla no
+  aparecía, no decía qué origen llevó a qué destino y su `truncated` era un
+  solo booleano.
+  - **Rust:** `Graph::run_step(StepQuery) -> StepReport`, con
+    `StepQuery::new(from, edge_types)` (`#[non_exhaustive]`; dirección,
+    `edge_filter`, `target_labels`, `within`, `max_targets` y
+    `max_edges_per_node` con default).
+  - **Python:** `run_step(ids, edge_types, direction="out", ...)`.
+  - **Resultado:** cada arista como `(origen, arista, destino)`; los destinos
+    distintos, que son el `from` del paso siguiente; por origen, si se expandió,
+    cuántas aristas pasaron, cuántas llegaron a un destino aceptado y cuántos
+    ids dejó sin examinar el tope por nodo; aparte, los orígenes inexistentes
+    y los destinos descartados por etiqueta o por `within`. Un destino que
+    también es origen cuenta. Orden determinista.
 
 ### Changed
 - **`ExpandOptions` y `PathOptions` tienen campos nuevos** (`edge_filter`, y

@@ -55,6 +55,28 @@ class PathResult(TypedDict):
     edges: list[EdgeDict]
     length: int
 
+# `Graph.run_step` (0.11.16): one traversed edge, oriented from the source.
+class StepEdge(TypedDict):
+    source: str
+    target: str
+    edge: EdgeDict
+
+class StepSource(TypedDict):
+    source: str
+    expanded: bool
+    edges_passed: int
+    edges_kept: int
+    ids_unread: int
+
+class StepResult(TypedDict):
+    edges: list[StepEdge]
+    targets: list[NodeDict]
+    sources: list[StepSource]
+    missing_sources: list[str]
+    rejected_by_label: list[str]
+    rejected_by_within: list[str]
+    truncated: bool
+
 # `Graph.resolve_anchors`: a candidate entity, by BM25 among the candidates.
 class Anchor(TypedDict):
     node_id: str
@@ -305,6 +327,18 @@ class Graph:
         edge_ids: Optional[list[str]] = None,
         edge_where: Optional[dict[str, list[Property]]] = None,
     ) -> NeighborhoodResult: ...
+    def run_step(
+        self,
+        ids: list[str],
+        edge_types: list[str],
+        direction: str = "out",
+        target_labels: Optional[list[str]] = None,
+        within: Optional[list[str]] = None,
+        edge_ids: Optional[list[str]] = None,
+        edge_where: Optional[dict[str, list[Property]]] = None,
+        max_targets: int = 1000,
+        max_edges_per_node: Optional[int] = None,
+    ) -> StepResult: ...
     def shortest_path(
         self,
         a: str,

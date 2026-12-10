@@ -51,6 +51,20 @@ context = render(chunks, ctx["nodes"], ctx["edges"])
   filtered subgraph. An empty list lets nothing through. `shortest_path`
   takes the same `edge_ids`/`edge_where` and also `within`, endpoints
   included.
+- **One step at a time (0.11.16):** `run_step(ids, edge_types)` walks one
+  hop and reports what it did not walk. Each traversed edge comes as
+  `{"source", "target", "edge"}`, the distinct targets are the `ids` of the
+  next step, and `sources` says, per source, whether it was expanded, how
+  many edges passed, how many reached a kept target and how many edge ids
+  `max_edges_per_node` left unexamined. Unlike `neighborhood(ids, depth=1)`,
+  a target that is also one of `ids` counts. Targets dropped by
+  `target_labels` or `within` and ids that do not exist are listed apart.
+
+  ```python
+  step = g.run_step(anchor_ids, ["DIRECTED_BY"], direction="out", max_edges_per_node=64)
+  born = g.run_step([n["id"] for n in step["targets"]], ["BORN_IN"])
+  dead_ends = [s["source"] for s in step["sources"] if s["expanded"] and s["edges_passed"] == 0]
+  ```
 - **Ranking the expansion (0.6.10):** with `max_nodes` cutting, BFS keeps
   whatever comes first in level order. `rank="ppr"` keeps the most relevant
   nodes instead: the BFS gathers up to `candidate_factor × max_nodes`
