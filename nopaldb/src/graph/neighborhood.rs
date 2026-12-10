@@ -37,6 +37,10 @@ use super::{Direction, Graph};
 use crate::error::Result;
 use crate::types::{Edge, EdgeId, Node, NodeId};
 
+/// Aristas que [`Graph::adjacent_edges`] lee de una vez cuando hay que
+/// filtrar antes del tope.
+const EDGE_READ_CHUNK: usize = 256;
+
 /// Cómo decidir qué nodos sobreviven cuando el vecindario no cabe en
 /// `max_nodes` (#176).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -82,9 +86,11 @@ pub struct ExpandOptions {
     /// Tope de nodos en el resultado, semillas incluidas. Al alcanzarlo la
     /// expansión para y `truncated` queda en `true`.
     pub max_nodes: usize,
-    /// Tope de aristas consideradas por nodo (las primeras en orden de
-    /// adyacencia). Es el freno real ante un supernodo: `max_nodes` corta
-    /// nodos, no aristas leídas.
+    /// Tope de aristas consideradas por nodo: las primeras, en orden de
+    /// adyacencia, que pasan `edge_types` (antes de 0.11.16 se cortaba antes
+    /// de filtrar, #493). Es el freno ante un supernodo: `max_nodes` corta
+    /// nodos, no aristas leídas. Sin filtro no se lee ninguna arista de más;
+    /// con un filtro muy selectivo puede leerse la adyacencia entera.
     pub max_edges_per_node: Option<usize>,
     /// Qué sobrevive a un corte por `max_nodes` (#176). Default: BFS.
     pub rank: Rank,
@@ -154,6 +160,55 @@ impl Graph {
             ids.truncate(k);
         }
         ids
+    }
+
+    /// Aristas incidentes a `id` que pasan `edge_types`, en orden de
+    /// adyacencia. Con `cap`, las primeras `cap` que pasan.
+    ///
+    /// El tope cuenta aristas que pasan el filtro, no aristas leídas. Hasta
+    /// 0.11.15 se cortaba la lista de ids y luego se filtraba por tipo: en
+    /// un nodo cuyas primeras `cap` aristas eran de otro tipo, el vecino por
+    /// el tipo pedido no se alcanzaba (#493). Ahora, con un filtro, se lee
+    /// por trozos en orden de adyacencia y se para al juntar `cap`; sin
+    /// filtro se corta la lista de ids antes de leer, como antes. El peor
+    /// caso con un filtro muy selectivo lee toda la adyacencia del nodo.
+    /// Se descartó seguir cortando antes de filtrar: el resultado dependía
+    /// del orden de inserción de aristas de otros tipos.
+    pub(crate) async fn adjacent_edges(
+        &self,
+        id: NodeId,
+        direction: Direction,
+        edge_types: Option<&[String]>,
+        cap: Option<usize>,
+    ) -> Result<Vec<Edge>> {
+        let passes = |e: &Edge| edge_types.is_none_or(|t| t.contains(&e.edge_type));
+        let filtered = edge_types.is_some();
+        let mut ids = self.adjacent_edge_ids(id, direction, None).await;
+        match cap {
+            Some(k) if filtered => {
+                let mut out = Vec::new();
+                if k == 0 {
+                    return Ok(out);
+                }
+                for chunk in ids.chunks(k.max(EDGE_READ_CHUNK)) {
+                    for edge in self.get_edges(chunk).await?.into_iter().flatten() {
+                        if passes(&edge) {
+                            out.push(edge);
+                            if out.len() == k {
+                                return Ok(out);
+                            }
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            _ => {
+                if let Some(k) = cap {
+                    ids.truncate(k);
+                }
+                Ok(self.get_edges(&ids).await?.into_iter().flatten().filter(passes).collect())
+            }
+        }
     }
 
     /// Vecindario de `seeds` hasta `depth` saltos. Ver el doc del módulo.
@@ -237,15 +292,13 @@ impl Graph {
             }
             let mut next: Vec<NodeId> = Vec::new();
             for src in std::mem::take(&mut frontier) {
-                let edge_ids = self.adjacent_edge_ids(src, opts.direction, opts.max_edges_per_node).await;
-                // 1. Aristas, filtradas por tipo ANTES de leer ningún nodo.
+                // 1. Aristas, filtradas por tipo ANTES de leer ningún nodo
+                //    y antes del tope por nodo.
                 let mut pending: Vec<(Edge, NodeId)> = Vec::new();
-                for edge in self.get_edges(&edge_ids).await?.into_iter().flatten() {
-                    if let Some(types) = &opts.edge_types
-                        && !types.contains(&edge.edge_type)
-                    {
-                        continue;
-                    }
+                let edges = self
+                    .adjacent_edges(src, opts.direction, opts.edge_types.as_deref(), opts.max_edges_per_node)
+                    .await?;
+                for edge in edges {
                     let other = if edge.source == src { edge.target } else { edge.source };
                     pending.push((edge, other));
                 }

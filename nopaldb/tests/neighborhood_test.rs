@@ -131,3 +131,33 @@ async fn batch_getters_keep_order_and_report_missing() {
     assert!(fx.g.get_nodes(&[]).await.unwrap().is_empty());
     let _ = fx.e;
 }
+
+/// #493: `max_edges_per_node` cuenta las aristas que pasan `edge_types`.
+/// Hasta 0.11.15 se cortaba la lista antes de filtrar: con 300 aristas `X`
+/// insertadas antes de la única `Y`, el vecino por `Y` no se alcanzaba.
+#[tokio::test]
+async fn edge_cap_counts_edges_that_pass_the_type_filter() {
+    let g = Graph::in_memory().await.unwrap();
+    let hub = g.add_node(Node::new("Hub")).await.unwrap();
+    for _ in 0..300 {
+        let n = g.add_node(Node::new("Ruido")).await.unwrap();
+        g.add_edge(Edge::new(hub, n, "X")).await.unwrap();
+    }
+    let target = g.add_node(Node::new("Meta")).await.unwrap();
+    g.add_edge(Edge::new(hub, target, "Y")).await.unwrap();
+
+    let opts = ExpandOptions { edge_types: Some(vec!["Y".into()]), max_edges_per_node: Some(10), ..Default::default() };
+    let nb = g.neighborhood(&[hub], 1, &opts).await.unwrap();
+    assert_eq!(ids(&nb), [hub, target].into_iter().collect());
+    assert_eq!(nb.edges.len(), 1);
+
+    // Con filtro, el tope sigue cortando: 5 de las 300 `X`.
+    let opts = ExpandOptions { edge_types: Some(vec!["X".into()]), max_edges_per_node: Some(5), ..Default::default() };
+    assert_eq!(g.neighborhood(&[hub], 1, &opts).await.unwrap().nodes.len(), 6);
+    // Sin filtro, igual que antes: las primeras 5 de la adyacencia.
+    let opts = ExpandOptions { max_edges_per_node: Some(5), ..Default::default() };
+    assert_eq!(g.neighborhood(&[hub], 1, &opts).await.unwrap().nodes.len(), 6);
+    // Tope 0 con filtro: solo la semilla.
+    let opts = ExpandOptions { edge_types: Some(vec!["Y".into()]), max_edges_per_node: Some(0), ..Default::default() };
+    assert_eq!(g.neighborhood(&[hub], 1, &opts).await.unwrap().nodes.len(), 1);
+}

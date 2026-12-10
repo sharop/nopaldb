@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`max_edges_per_node` cortaba antes de filtrar por `edge_types` (#493).**
+  En un nodo cuyas primeras aristas eran de otro tipo, el vecino por el tipo
+  pedido no se alcanzaba. Ahora el tope cuenta las primeras aristas, en orden
+  de adyacencia, que pasan los filtros. Sin filtro no cambia nada; con un
+  filtro muy selectivo se puede leer la adyacencia entera del nodo.
+
 ## [0.11.15] - 2026-12-08
 
 ### Added

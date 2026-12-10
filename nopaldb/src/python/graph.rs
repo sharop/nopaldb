@@ -608,8 +608,9 @@ impl PyGraph {
     /// read, `labels` keeps only nodes with those labels (a filtered node is
     /// neither returned nor expanded; seeds are not filtered), `max_nodes`
     /// caps the result (then `truncated` is True) and `max_edges_per_node`
-    /// caps how many edges of one node are considered (the real brake on a
-    /// super-node). `within` = [ids] restricts the walk to that set, like
+    /// caps how many edges of one node are considered: the first ones, in
+    /// adjacency order, that pass the edge filters (the brake on a
+    /// super-node; until 0.11.15 it cut before filtering by type). `within` = [ids] restricts the walk to that set, like
     /// `labels` (a node outside is neither returned nor expanded; seeds are
     /// not filtered), checked before the node is read. Runs with the GIL
     /// released.
