@@ -877,6 +877,88 @@ impl PyGraph {
         Ok(out.into())
     }
 
+    /// Which relation types touch a set of nodes (0.11.16, #500): one row per
+    /// (type, direction) with how many edges there are, from how many of the
+    /// nodes and to how many distinct neighbours. Use it to choose the
+    /// `edge_types` of `run_step` from what is around a set, without listing
+    /// the whole schema (`get_schema` gives the types of the whole graph).
+    ///
+    /// `direction` defaults to "both" (unlike `run_step`): each row says
+    /// "out" or "in". An edge between two nodes of the set counts once from
+    /// each side; a self-loop counts once, as "out" unless direction="in".
+    /// `edge_ids` / `edge_where` filter edges as in `neighborhood`.
+    /// `neighbor_labels=True` also counts the labels of the distinct
+    /// neighbours, which reads each of them.
+    ///
+    /// Cost: edge types are not in the in-memory adjacency, so every edge
+    /// touching a node is read, as `run_step` with every type would.
+    /// `max_edges_per_node` caps that per node; with a cap the counts are
+    /// lower bounds, `sources[i]["ids_unread"]` says how many edge ids were
+    /// left unexamined and `truncated` is True. Rows come sorted by edges
+    /// (descending), then type, then "out" before "in". Runs with the GIL
+    /// released.
+    ///
+    /// Returns:
+    ///     dict: {"relations": [{"type", "direction": "out" | "in", "edges",
+    ///     "sources", "neighbors", "neighbor_labels": {label: count}}],
+    ///     "sources": [{"source", "edges_read", "ids_unread"}],
+    ///     "missing_sources": [ids], "truncated": bool}
+    ///
+    /// Example:
+    ///     >>> around = graph.probe(anchor_ids, neighbor_labels=True)
+    ///     >>> [(r["type"], r["direction"], r["edges"]) for r in around["relations"]]
+    #[pyo3(signature = (ids, direction="both", edge_ids=None, edge_where=None, max_edges_per_node=None, neighbor_labels=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn probe(
+        &self,
+        py: Python<'_>,
+        ids: Vec<String>,
+        direction: &str,
+        edge_ids: Option<Vec<String>>,
+        edge_where: Option<Bound<'_, PyDict>>,
+        max_edges_per_node: Option<usize>,
+        neighbor_labels: bool,
+    ) -> PyResult<Py<PyDict>> {
+        let graph = self.graph()?;
+        let ids = ids.iter().map(|s| parse_uuid(s, "node")).collect::<PyResult<Vec<_>>>()?;
+        let mut q = crate::ProbeQuery::new(ids);
+        q.direction = parse_direction(direction)?;
+        q.edge_filter = edge_filter_from_py(edge_ids, edge_where.as_ref())?;
+        q.max_edges_per_node = max_edges_per_node;
+        q.neighbor_labels = neighbor_labels;
+        let r = to_py_result(crate::python::runtime::block_on(py, async move { graph.probe(q).await }))?;
+
+        let relations = PyList::empty(py);
+        for x in &r.relations {
+            let d = PyDict::new(py);
+            d.set_item("type", &x.edge_type)?;
+            d.set_item("direction", if x.direction == crate::Direction::Incoming { "in" } else { "out" })?;
+            d.set_item("edges", x.edges)?;
+            d.set_item("sources", x.sources)?;
+            d.set_item("neighbors", x.neighbors)?;
+            let labels = PyDict::new(py);
+            for (label, n) in &x.neighbor_labels {
+                labels.set_item(label, *n)?;
+            }
+            d.set_item("neighbor_labels", labels)?;
+            relations.append(d)?;
+        }
+        let sources = PyList::empty(py);
+        for p in &r.sources {
+            let d = PyDict::new(py);
+            d.set_item("source", p.source.to_string())?;
+            d.set_item("edges_read", p.edges_read)?;
+            d.set_item("ids_unread", p.ids_unread)?;
+            sources.append(d)?;
+        }
+        let out = PyDict::new(py);
+        out.set_item("relations", relations)?;
+        out.set_item("sources", sources)?;
+        out.set_item("missing_sources", PyList::new(py, r.missing_sources.iter().map(|id| id.to_string()))?)?;
+        out.set_item("truncated", r.truncated)?;
+        Ok(out.into())
+    }
+
     /// Execute any NQL statement and return a unified result.
     fn execute_nql(&self, py: Python<'_>, query: &str) -> PyResult<PyNqlResult> {
         let graph = self.graph()?;

@@ -181,6 +181,25 @@ paso["missing_sources"], paso["rejected_by_label"], paso["rejected_by_within"], 
 `ids_unread` no dice cuántas de esas aristas habrían pasado: saberlo
 obligaría a leerlas, que es lo que el tope evita.
 
+## Qué relaciones rodean a un conjunto
+
+`probe` (0.11.16) dice qué tipos de relación tocan a un conjunto de nodos:
+una fila por tipo y dirección (`"out"` o `"in"`; por defecto las dos) con
+cuántas aristas hay, desde cuántos de los nodos y hacia cuántos vecinos
+distintos. `get_schema()` da los tipos de todo el grafo; `probe`, los que
+vale la pena pedirle a `run_step`.
+
+```python
+alrededor = graph.probe([l1, l2], neighbor_labels=True)   # neighbor_labels lee cada vecino
+# [{"type": "CITA", "direction": "out", "edges": 3, "sources": 2, "neighbors": 2,
+#   "neighbor_labels": {"Libro": 2}}, ...]
+paso = graph.run_step([l1, l2], ["ESCRITO_POR"])           # el tipo elegido
+```
+
+Para conocer el tipo de una arista hay que leerla: `probe` lee todas las
+aristas de cada nodo. Con `max_edges_per_node` los conteos son cotas
+inferiores y `truncated` lo dice.
+
 ## Stats y ciclo de vida
 
 ```python

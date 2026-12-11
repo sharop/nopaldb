@@ -77,6 +77,26 @@ class StepResult(TypedDict):
     rejected_by_within: list[str]
     truncated: bool
 
+# `Graph.probe` (0.11.16): one relation type in one direction around a set.
+class ProbeRelation(TypedDict):
+    type: str
+    direction: Literal["out", "in"]
+    edges: int
+    sources: int
+    neighbors: int
+    neighbor_labels: dict[str, int]
+
+class ProbeSource(TypedDict):
+    source: str
+    edges_read: int
+    ids_unread: int
+
+class ProbeResult(TypedDict):
+    relations: list[ProbeRelation]
+    sources: list[ProbeSource]
+    missing_sources: list[str]
+    truncated: bool
+
 # `Graph.resolve_anchors`: a candidate entity, by BM25 among the candidates.
 class Anchor(TypedDict):
     node_id: str
@@ -339,6 +359,15 @@ class Graph:
         max_targets: int = 1000,
         max_edges_per_node: Optional[int] = None,
     ) -> StepResult: ...
+    def probe(
+        self,
+        ids: list[str],
+        direction: str = "both",
+        edge_ids: Optional[list[str]] = None,
+        edge_where: Optional[dict[str, list[Property]]] = None,
+        max_edges_per_node: Optional[int] = None,
+        neighbor_labels: bool = False,
+    ) -> ProbeResult: ...
     def shortest_path(
         self,
         a: str,

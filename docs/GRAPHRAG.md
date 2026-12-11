@@ -65,6 +65,21 @@ context = render(chunks, ctx["nodes"], ctx["edges"])
   born = g.run_step([n["id"] for n in step["targets"]], ["BORN_IN"])
   dead_ends = [s["source"] for s in step["sources"] if s["expanded"] and s["edges_passed"] == 0]
   ```
+- **What is around a set (0.11.16):** `probe(ids)` says which relation
+  types touch a set of nodes: one row per type and direction ("out" or "in";
+  both by default) with how many edges, from how many of the nodes and to
+  how many distinct neighbours. `get_schema()` gives the types of the whole
+  graph; `probe` gives the ones worth asking `run_step` for.
+  `neighbor_labels=True` also counts the neighbours' labels (it reads each
+  of them). Edge types are not in the in-memory adjacency, so every edge
+  touching a node is read; with `max_edges_per_node` the counts are lower
+  bounds and `truncated` says so.
+
+  ```python
+  around = g.probe(anchor_ids, neighbor_labels=True)
+  # [{"type": "DIRECTED_BY", "direction": "out", "edges": 3, "sources": 2,
+  #   "neighbors": 2, "neighbor_labels": {"Person": 2}}, ...]
+  ```
 - **Ranking the expansion (0.6.10):** with `max_nodes` cutting, BFS keeps
   whatever comes first in level order. `rank="ppr"` keeps the most relevant
   nodes instead: the BFS gathers up to `candidate_factor × max_nodes`
