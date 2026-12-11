@@ -152,11 +152,21 @@ graph.describe_index("Persona_email")["unique"]        # True
   is allowed.
 - **Creating** it over data that already repeats a value fails, creates
   nothing, and lists the first repeated values with their nodes.
+- **On an existing plain index** of the same type (0.11.16), creating it
+  unique makes that index unique in place: same name, same entries, one
+  durable catalog write, no moment without the index. With repeated values
+  it fails with `UniqueViolation` and the index stays plain. Not
+  `drop_index` + create: a crash between the two leaves no index. On an
+  index that is already unique it is an error.
 - **Updates:** a node may be rewritten with its own value; taking another
   node's value is refused. Swapping two values inside one transaction works,
   and deleting a node, or moving it to another label, frees its value.
 - `list_indexes()` (Rust), `describe_index()` and `stats()` report
   `unique: true`; `drop_index` removes the index and the constraint.
+- `describe_index()` (0.11.16) also reports `entries`, the nodes indexed
+  now, and `created_at`, whole seconds, the same after a reopen (Rust:
+  `IndexInfo.entries` and `IndexInfo.metadata.created_at`; Python: an RFC
+  3339 string).
 - **Upserts** keyed on a unique property (`upsert_node`, `upsert_batch`, and
   the stubs that `links` creates) never fail with `UniqueViolation` because of
   a race: if another write creates the key between the lookup and the commit,

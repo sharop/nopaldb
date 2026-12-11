@@ -1443,7 +1443,10 @@ impl PyGraph {
     ///         two is refused with a "Unique index violation" error and writes
     ///         nothing. Nodes without the property, or with None, are not
     ///         constrained. Fails, creating nothing, if the existing nodes
-    ///         already repeat a value; the error lists them.
+    ///         already repeat a value; the error lists them. On an existing
+    ///         plain index of the same type it makes that index unique in
+    ///         place (no drop, entries kept); with duplicates it fails and
+    ///         the index stays as it was.
     ///
     /// Returns:
     ///     str: Index name
@@ -1542,9 +1545,12 @@ impl PyGraph {
     /// Describe one index: metadata plus, for a full-text index, its analyzer.
     ///
     /// Returns:
-    ///     dict | None: {name, label, property, type, unique, analyzer} where
-    ///     `analyzer` is {language, stemming, stopwords, ascii_folding} for a
-    ///     full-text index and None otherwise. None if no index has that name.
+    ///     dict | None: {name, label, property, type, unique, entries,
+    ///     created_at, analyzer}. `entries` is the number of indexed nodes
+    ///     now; `created_at` the creation time as RFC 3339 (UTC), stable
+    ///     across reopens. `analyzer` is {language, stemming, stopwords,
+    ///     ascii_folding} for a full-text index and None otherwise. None if
+    ///     no index has that name.
     #[pyo3(signature = (index_name))]
     fn describe_index(&self, py: Python<'_>, index_name: String) -> PyResult<Option<Py<pyo3::types::PyDict>>> {
         let graph = self.graph()?;
@@ -1556,6 +1562,8 @@ impl PyGraph {
         dict.set_item("property", info.metadata.property)?;
         dict.set_item("type", format!("{:?}", info.metadata.index_type))?;
         dict.set_item("unique", info.metadata.unique)?;
+        dict.set_item("entries", info.entries)?;
+        dict.set_item("created_at", info.metadata.created_at.to_rfc3339())?;
         match info.analyzer {
             Some(a) => {
                 let an = pyo3::types::PyDict::new(py);

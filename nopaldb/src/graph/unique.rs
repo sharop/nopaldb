@@ -143,6 +143,13 @@ impl Graph {
     /// value. Nodes without the property, or with `null`, are not
     /// constrained. Fails, creating nothing, if the existing nodes already
     /// repeat a value; the error lists the first ones.
+    ///
+    /// If a plain index of the same type already covers `label.property`,
+    /// it is made unique in place: its entries are checked and the flag is
+    /// set with one write of the catalog, so the index never goes missing.
+    /// With duplicates it fails with `UniqueViolation` and stays as it was.
+    /// Not by `drop_index` + create: a crash between the two would leave the
+    /// base with no index at all.
     pub async fn create_unique_index(&self, label: &str, property: &str, index_type: IndexType) -> Result<String> {
         self.deny_if_read_only("create_unique_index")?;
         if !matches!(index_type, IndexType::Hash | IndexType::BTree) {
@@ -154,6 +161,10 @@ impl Graph {
         // duplicate the build did not see.
         let gate = self.write_gate();
         let _gate = gate.lock().await;
+
+        if let Some(existing) = self.index_manager.find_exact(label, property, &index_type).await {
+            return self.make_unique_in_place(&existing.name, existing.unique).await;
+        }
 
         let name = self.create_index(label, property, index_type).await?;
         let mut duplicates = self.index_manager.duplicate_values(&name).await;
@@ -170,6 +181,27 @@ impl Graph {
         }
         log::info!("Created unique index {name}");
         Ok(name)
+    }
+
+    /// Flag the existing index `name` unique. The caller holds the write
+    /// gate. Only the catalog changes; on any failure the flag is restored
+    /// and the index is left untouched.
+    async fn make_unique_in_place(&self, name: &str, already_unique: bool) -> Result<String> {
+        if already_unique {
+            return Err(NopalError::index_error(format!("Index {name} is already unique")));
+        }
+        let mut duplicates = self.index_manager.duplicate_values(name).await;
+        duplicates.retain(|(value, _)| !matches!(value, PropertyValue::Null));
+        if !duplicates.is_empty() {
+            return Err(duplicates_error(name, &duplicates));
+        }
+        self.index_manager.set_unique(name, true).await?;
+        if let Err(e) = crate::index::save_unique_names(&self.storage, &self.index_manager.unique_names().await).await {
+            self.index_manager.set_unique(name, false).await?;
+            return Err(e);
+        }
+        log::info!("Made index {name} unique in place");
+        Ok(name.to_string())
     }
 
     /// Values a unique index holds more than once, with their nodes. Empty

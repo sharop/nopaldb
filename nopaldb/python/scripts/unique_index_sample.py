@@ -6,12 +6,14 @@ y `get_stats()` reportan `"unique"`, una escritura (NQL o transacción) que
 repite el valor falla y no escribe nada, `upsert` sobre la clave actualiza en
 vez de fallar, NQL `upsert` crea, actualiza o no escribe nada (también con
 relaciones entre nodos que ya existen), y la marca
-sobrevive a reabrir. Datos ficticios. Se ejecuta en CI (job python-stubs)
+sobrevive a reabrir. `describe_index` da `entries` y `created_at`, y
+`unique=True` sobre un índice existente lo pasa a único sin borrarlo (#496). Datos ficticios. Se ejecuta en CI (job python-stubs)
 tras `maturin develop`.
 """
 
 import os
 import tempfile
+from datetime import datetime
 
 import nopaldb
 
@@ -81,13 +83,36 @@ def main() -> None:
             except ValueError:
                 pass
 
-        # Un índice común sigue siendo común.
+        # Un índice común sigue siendo común; describe_index da entradas y fecha.
         g.create_index("Persona", "nombre")
-        assert g.describe_index("Persona_nombre")["unique"] is False
+        info = g.describe_index("Persona_nombre")
+        assert info["unique"] is False and info["entries"] == 1, info
+        created_at = info["created_at"]
+        assert datetime.fromisoformat(created_at).tzinfo is not None, created_at
+
+        # Pasar a único en sitio: mismo índice, mismas entradas, sin borrarlo.
+        assert g.create_index("Persona", "nombre", unique=True) == "Persona_nombre"
+        info = g.describe_index("Persona_nombre")
+        assert info["unique"] is True and info["entries"] == 1, info
+        assert info["created_at"] == created_at, info
+
+        # Con duplicados falla y el índice queda como estaba.
+        g.create_index("Persona", "ciudad")
+        g.execute_nql('add (p:Persona {email: "c1@ejemplo.org", ciudad: "Oaxaca"})')
+        g.execute_nql('add (p:Persona {email: "c2@ejemplo.org", ciudad: "Oaxaca"})')
+        try:
+            g.create_index("Persona", "ciudad", unique=True)
+            raise AssertionError("duplicates must refuse the promotion")
+        except RuntimeError as e:
+            assert "Unique index violation" in str(e), e
+        info = g.describe_index("Persona_ciudad")
+        assert info["unique"] is False and info["entries"] == 2, info
         g.close()
 
         g = nopaldb.Graph.open(path)
         assert g.describe_index("Persona_email")["unique"] is True
+        info = g.describe_index("Persona_nombre")
+        assert info["unique"] is True and info["created_at"] == created_at, info
         g.drop_index("Persona_email")
         g.execute_nql(add)
         g.close()

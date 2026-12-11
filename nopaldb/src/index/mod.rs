@@ -206,6 +206,13 @@ pub trait Index: Send + Sync {
     fn duplicate_values(&self) -> Vec<(PropertyValue, Vec<NodeId>)> {
         Vec::new()
     }
+
+    /// How many entries the index holds: one per indexed node. `size` counts
+    /// distinct keys in the value-keyed indexes (hash, btree), which
+    /// override this; for the rest both are the same.
+    fn entries(&self) -> usize {
+        self.size()
+    }
 }
 
 /// Options for [`IndexManager::create_index_with`]. Today only full-text
@@ -217,14 +224,19 @@ pub struct IndexOptions {
     pub analyzer: Option<FullTextAnalyzer>,
 }
 
-/// One index as `describe_index` reports it: its metadata plus the analyzer
-/// when it is a full-text index.
+/// One index as `describe_index` reports it: its metadata (with the
+/// creation time in `metadata.created_at`), the number of entries and the
+/// analyzer when it is a full-text index.
 #[derive(Debug, Clone)]
 pub struct IndexInfo {
     pub metadata: IndexMetadata,
     /// The analyzer of a full-text index (always `Some` for one, even when
     /// default); `None` for the other types.
     pub analyzer: Option<FullTextAnalyzer>,
+    /// Entries the index holds now: one per indexed node (a taxonomy index
+    /// counts its classes). Read from the index itself, not from
+    /// `metadata.size`, a running counter that drifts between reopens.
+    pub entries: usize,
 }
 
 /// Index metadata
@@ -600,7 +612,9 @@ impl IndexManager {
             label: label.to_string(),
             property: property.to_string(),
             index_type: index_type.clone(),
-            created_at: chrono::Utc::now(),
+            // Whole seconds: `metadata.bin` keeps seconds, so the value read
+            // back after a reopen is the one reported now.
+            created_at: chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 0),
             size: 0,
             unique: false,
         };
@@ -918,8 +932,20 @@ impl IndexManager {
     pub async fn describe_index(&self, index_name: &str) -> Option<IndexInfo> {
         let metadata = self.metadata.read().await.get(index_name).cloned()?;
         let indexes = self.indexes.read().await;
-        let analyzer = indexes.get(index_name).and_then(|i| i.fulltext_analyzer().cloned());
-        Some(IndexInfo { metadata, analyzer })
+        let index = indexes.get(index_name);
+        let analyzer = index.and_then(|i| i.fulltext_analyzer().cloned());
+        let entries = index.map_or(0, |i| i.entries());
+        Some(IndexInfo { metadata, analyzer, entries })
+    }
+
+    /// The index on `label.property` of exactly `index_type`, if any.
+    pub(crate) async fn find_exact(&self, label: &str, property: &str, index_type: &IndexType) -> Option<IndexMetadata> {
+        self.metadata
+            .read()
+            .await
+            .values()
+            .find(|m| m.label == label && m.property == property && &m.index_type == index_type)
+            .cloned()
     }
 
     /// Mark `index_name` unique (or not) in memory. The caller persists the
@@ -1111,7 +1137,11 @@ pub(crate) async fn load_unique_names(storage: &crate::storage::Storage) -> Resu
 pub(crate) async fn save_unique_names(storage: &crate::storage::Storage, names: &[String]) -> Result<()> {
     let bytes = serde_json::to_vec(names)
         .map_err(|e| crate::error::NopalError::serialization(format!("unique index catalog: {e}")))?;
-    storage.put_meta_bytes(META_UNIQUE_INDEXES, &bytes).await
+    storage.put_meta_bytes(META_UNIQUE_INDEXES, &bytes).await?;
+    // The catalog is not under the WAL: without a flush the change waits
+    // for the engine's next durable commit, and a crash before it would
+    // undo a `create_unique_index` that already returned (#496).
+    storage.flush().await
 }
 
 #[cfg(test)]
