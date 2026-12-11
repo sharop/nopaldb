@@ -484,6 +484,7 @@ create index on Persona(email)                     // hash (default): búsquedas
 create index on Persona(edad) type btree           // rangos
 create index on Articulo(cuerpo) type fulltext     // búsqueda de texto BM25, la usa hybrid()
 create unique index on Persona(email)              // rechaza una segunda Persona con el mismo email
+                                                   // (sobre un índice existente, lo pasa a único sin borrarlo)
 drop index Persona_email                           // por nombre, el que devolvió `create index`
 ```
 

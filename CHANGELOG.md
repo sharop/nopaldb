@@ -62,12 +62,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Con `max_edges_per_node` los conteos son cotas inferiores y `truncated`
     lo dice.
 
+- **`describe_index` con `entries` y `created_at` (#496).** `entries` es el
+  número de nodos indexados ahora (no de valores distintos), leído del
+  índice. `created_at` es la fecha de creación en segundos enteros, la misma
+  tras reabrir. Rust: `IndexInfo.entries` y `IndexInfo.metadata.created_at`;
+  Python: `"entries"` y `"created_at"` (RFC 3339, UTC).
+- **Pasar un índice existente a único sin borrarlo (#496).**
+  `create_unique_index` (Python `create_index(..., unique=True)`, NQL
+  `create unique index`) sobre un índice común del mismo tipo comprueba sus
+  entradas y lo marca único con una sola escritura del catálogo: mismo
+  nombre, mismas entradas, nunca hay un momento sin índice. Con valores
+  repetidos falla con `UniqueViolation` y el índice queda como estaba.
+  Antes había que hacer `drop_index` + crear, y una caída entre las dos
+  dejaba la base sin índice. Sobre un índice que ya es único es un error.
+
 ### Changed
+- **`IndexInfo` tiene un campo nuevo** (`entries`); el código que la
+  construye con todos los campos deja de compilar.
 - **`ExpandOptions` y `PathOptions` tienen campos nuevos** (`edge_filter`, y
   `within` en `PathOptions`). El código que las construye con todos los
   campos deja de compilar; basta con añadir `..Default::default()`.
 
 ### Fixed
+- **La marca de índice único podía perderse con una caída (#496).** Vivía en
+  el catálogo, que redb hace durable en su siguiente commit diferido, no en
+  el WAL. Un `create_unique_index` que ya había vuelto podía deshacerse si
+  el proceso moría poco después, y el índice reabría como común. Ahora el
+  catálogo se hace durable antes de volver.
 - **`max_edges_per_node` cortaba antes de filtrar por `edge_types` (#493).**
   En un nodo cuyas primeras aristas eran de otro tipo, el vecino por el tipo
   pedido no se alcanzaba. Ahora el tope cuenta las primeras aristas, en orden

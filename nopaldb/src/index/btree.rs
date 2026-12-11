@@ -124,6 +124,10 @@ impl Index for BTreeIndex {
         self.map.len()
     }
 
+    fn entries(&self) -> usize {
+        self.map.values().map(Vec::len).sum()
+    }
+
     fn duplicate_values(&self) -> Vec<(PropertyValue, Vec<NodeId>)> {
         self.map
             .iter()

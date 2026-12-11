@@ -478,6 +478,7 @@ create index on Person(email)                      // hash (default): equality l
 create index on Person(age) type btree             // range queries
 create index on Article(body) type fulltext        // BM25 text search, used by hybrid()
 create unique index on Person(email)               // refuses a second Person with the same email
+                                                   // (on an existing index, makes it unique without dropping it)
 drop index Person_email                            // by name, as `create index` returned it
 ```
 
