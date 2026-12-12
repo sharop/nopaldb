@@ -131,7 +131,9 @@ Desde 0.11.16 ([#495](https://github.com/sharop/nopaldb/issues/495)), `id` y `la
 - `add` y `upsert` escriben su literal, así que ahí una clave reservada se guarda como propiedad; un `upsert` cuya clave es un índice único sobre una propiedad `id` sigue funcionando.
 - Cypher: `{id: 'x'}` en un mapa de patrón se traduce a `where prop(n, 'id') = 'x'`, que es lo que significa en Cypher; sin variable es un error que la pide.
 
-Lo prueban `nql_reserved_keys_test` y `cypher_read_only_test::reserved_keys_in_a_pattern_map_read_the_property`.
+- Escribir una propiedad con nombre reservado da un aviso, una vez por clave y por operación (una llamada, un lote, una carga de `BulkLoader`, una transacción, una sentencia NQL, un `upsert_many`, un import RDF), nunca una vez por nodo. Desde Rust es un `log::warn!`. Desde Python además es un `UserWarning`, emitido antes de escribir, así que con `-W error` no se escribe nada; la excepción son los imports RDF: sus claves se conocen solo al analizar el documento, así que dan el log y una entrada en `report.warnings`, no un `UserWarning`. Sale cuando la escritura nombra la clave: una propiedad que recibe un alta o un upsert, o el destino de un `set`. Un `update` que cambia otra propiedad de un nodo que ya tiene `id` no avisa.
+
+Lo prueban `nql_reserved_keys_test`, `reserved_key_warnings_test` y `cypher_read_only_test::reserved_keys_in_a_pattern_map_read_the_property`.
 
 ## Comparaciones y valores
 

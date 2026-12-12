@@ -132,6 +132,10 @@ pub struct Transaction {
     deleted_nodes: HashSet<NodeId>,
     deleted_edges: HashSet<EdgeId>,
 
+    /// Claves reservadas ya avisadas: un aviso por clave en la transacción
+    /// (ver [`crate::graph::reserved_keys`]).
+    reserved: crate::graph::reserved_keys::ReservedKeyWrites,
+
     // Referencia al grafo
     graph: Arc<Graph>,
 
@@ -173,6 +177,7 @@ impl Transaction {
             pending_edges: HashMap::new(),
             deleted_nodes: HashSet::new(),
             deleted_edges: HashSet::new(),
+            reserved: crate::graph::reserved_keys::ReservedKeyWrites::new(),
             graph,
 
             #[cfg(feature = "full-isolation")]
@@ -248,7 +253,20 @@ impl Transaction {
     }
 
     /// Agrega un nodo (buffered, no persistido aún)
+    ///
+    /// Una propiedad llamada `id` o `label` deja un `log::warn!`, una vez
+    /// por clave en la transacción (ver [`crate::graph::reserved_keys`]).
     pub async fn add_node(&mut self, node: Node) -> Result<NodeId> {
+        let mut reserved = crate::graph::reserved_keys::ReservedKeyWrites::new();
+        reserved.note_node(&node);
+        self.reserved.absorb(&reserved).log();
+        self.add_node_unwarned(node).await
+    }
+
+    /// [`Transaction::add_node`] sin el aviso de claves reservadas: para los
+    /// escritores internos que avisan por su cuenta (NQL, upsert), y para un
+    /// `update` que reescribe el nodo entero sin tocar esas claves.
+    pub(crate) async fn add_node_unwarned(&mut self, node: Node) -> Result<NodeId> {
         if self.state != TransactionState::Active {
             return Err(NopalError::TransactionNotActive);
         }
@@ -323,8 +341,17 @@ impl Transaction {
         self.read_repeatable(id).await
     }
 
-    /// Agrega una arista
+    /// Agrega una arista. Una propiedad llamada `id`, `type` o `edge_type`
+    /// deja un `log::warn!`, una vez por clave en la transacción.
     pub fn add_edge(&mut self, edge: Edge) -> Result<EdgeId> {
+        let mut reserved = crate::graph::reserved_keys::ReservedKeyWrites::new();
+        reserved.note_edge(&edge);
+        self.reserved.absorb(&reserved).log();
+        self.add_edge_unwarned(edge)
+    }
+
+    /// [`Transaction::add_edge`] sin el aviso de claves reservadas.
+    pub(crate) fn add_edge_unwarned(&mut self, edge: Edge) -> Result<EdgeId> {
         if self.state != TransactionState::Active {
             return Err(NopalError::TransactionNotActive);
         }

@@ -6,7 +6,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict};
 use crate::graph::BulkLoader as RustBulkLoader;
 use crate::types::{Edge, Node};
-use super::{pydict_to_props, to_py_result};
+use super::{pydict_to_props, to_py_result, warn_reserved};
+use crate::graph::reserved_keys::ReservedKeyWrites;
 use uuid::Uuid;
 
 /// Python wrapper for high-performance BulkLoader
@@ -32,6 +33,8 @@ use uuid::Uuid;
 #[pyclass(name = "BulkLoader")]
 pub struct PyBulkLoader {
     inner: Option<RustBulkLoader>,
+    /// Claves reservadas ya avisadas: un aviso por clave en toda la carga.
+    reserved: ReservedKeyWrites,
 }
 
 #[pymethods]
@@ -56,11 +59,14 @@ impl PyBulkLoader {
         label: &str,
         properties: &Bound<'_, PyDict>,
     ) -> PyResult<String> {
-        let loader = self.active()?;
-
+        self.active()?;
         let mut node = Node::new(label);
         node.properties.extend(pydict_to_props(properties)?);
         let node_id = node.id;
+        let mut reserved = ReservedKeyWrites::new();
+        reserved.note_node(&node);
+        warn_reserved(py, &self.reserved.absorb(&reserved))?;
+        let loader = self.active()?;
 
         to_py_result(crate::python::runtime::block_on(py, async {
             loader.add_node(node).await
@@ -97,8 +103,7 @@ impl PyBulkLoader {
         edge_type: &str,
         properties: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<String> {
-        let loader = self.active()?;
-
+        self.active()?;
         let source_id = Uuid::parse_str(source)
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("Invalid source UUID: {}", e)))?;
         let target_id = Uuid::parse_str(target)
@@ -109,6 +114,10 @@ impl PyBulkLoader {
             edge.properties.extend(pydict_to_props(props)?);
         }
         let edge_id = edge.id;
+        let mut reserved = ReservedKeyWrites::new();
+        reserved.note_edge(&edge);
+        warn_reserved(py, &self.reserved.absorb(&reserved))?;
+        let loader = self.active()?;
 
         to_py_result(crate::python::runtime::block_on(py, async {
             loader.add_edge(edge).await
@@ -183,6 +192,7 @@ impl PyBulkLoader {
     pub(crate) fn new(loader: RustBulkLoader) -> PyResult<Self> {
         Ok(PyBulkLoader {
             inner: Some(loader),
+            reserved: ReservedKeyWrites::new(),
         })
     }
 

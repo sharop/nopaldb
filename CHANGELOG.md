@@ -81,6 +81,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Vale en `find`, `where`, `group by`, `order by`, `update`, `delete` y
   `set`; su columna es `prop(n, 'clave')`, y un índice sobre la propiedad
   la sirve.
+- **Aviso al escribir una propiedad con nombre reservado (#495).** Una
+  propiedad `id` o `label` en un nodo, o `id`, `type` o `edge_type` en una
+  arista, deja un `log::warn!` en Rust y un `UserWarning` en Python, que sale
+  antes de escribir (con `-W error` no se escribe nada). Sale una vez por
+  clave y por operación: una llamada, un lote, una carga de `BulkLoader`,
+  una transacción, una sentencia NQL, un `upsert_many` o un import RDF. Los
+  imports RDF dan el log y una entrada en `report.warnings`, no un
+  `UserWarning`: sus claves se conocen después de analizar. Avisa cuando la escritura
+  nombra la clave, no cuando se reescribe un nodo que ya la tenía. Rust:
+  `ReservedKeyWrites`, `NODE_RESERVED_KEYS`, `EDGE_RESERVED_KEYS` y
+  `UpsertRequest::reserved_writes`.
 
 ### Changed
 - **Claves reservadas en línea son un error (#495).** `(n {label: …})` e

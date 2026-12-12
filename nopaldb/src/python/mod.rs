@@ -138,6 +138,23 @@ pub(crate) fn parse_direction(text: &str) -> PyResult<crate::graph::Direction> {
     }
 }
 
+/// Un `UserWarning` por clave reservada que la escritura nombra (#495): una
+/// propiedad `id`/`label` en un nodo, o `id`/`type`/`edge_type` en una
+/// arista, que NQL no lee con `n.id` sino con `prop(n, 'id')`. Se llama
+/// ANTES de escribir: con `-W error` la escritura no ocurre.
+pub(crate) fn warn_reserved(
+    py: Python<'_>,
+    writes: &crate::graph::reserved_keys::ReservedKeyWrites,
+) -> PyResult<()> {
+    for message in writes.messages() {
+        let message = std::ffi::CString::new(message)
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(e.to_string()))?;
+        let category = py.get_type::<pyo3::exceptions::PyUserWarning>();
+        PyErr::warn(py, &category, &message, 1)?;
+    }
+    Ok(())
+}
+
 /// Helper: Convert Result<T> to PyResult<T>
 pub(crate) fn to_py_result<T>(result: NopalResult<T>) -> PyResult<T> {
     result.map_err(|e| {

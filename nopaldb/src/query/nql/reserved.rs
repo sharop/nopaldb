@@ -34,9 +34,9 @@ const MARK_START: char = '\u{1}';
 const MARK_END: char = '\u{2}';
 
 /// Claves que en un nodo son del sistema.
-pub(crate) const NODE_RESERVED: &[&str] = &["id", "label"];
+pub(crate) const NODE_RESERVED: &[&str] = crate::graph::reserved_keys::NODE_RESERVED_KEYS;
 /// Claves que en una arista son del sistema.
-pub(crate) const EDGE_RESERVED: &[&str] = &["id", "type", "edge_type"];
+pub(crate) const EDGE_RESERVED: &[&str] = crate::graph::reserved_keys::EDGE_RESERVED_KEYS;
 
 /// La clave interna con la que `prop(v, 'key')` lee la propiedad guardada.
 pub(crate) fn stored_ref(key: &str) -> String {
@@ -145,6 +145,41 @@ pub(crate) fn public_text(text: &str) -> Cow<'_, str> {
     }
     out.push_str(rest);
     Cow::Owned(out)
+}
+
+/// Claves reservadas que una sentencia de escritura nombra como propiedades:
+/// las del literal de `add` y `upsert`, y el destino de cada asignación de
+/// `set` (en `update` y `upsert`), según la variable sea un nodo o una
+/// arista del patrón. Las demás sentencias no escriben propiedades.
+pub(crate) fn reserved_writes(statement: &Statement) -> crate::graph::reserved_keys::ReservedKeyWrites {
+    let mut w = crate::graph::reserved_keys::ReservedKeyWrites::new();
+    let (pattern, assignments, literal) = match statement {
+        Statement::Add(add) => (&add.pattern, &[][..], true),
+        Statement::Upsert(ups) => (&ups.pattern, &ups.assignments[..], true),
+        Statement::Update(upd) => (&upd.pattern, &upd.assignments[..], false),
+        _ => return w,
+    };
+    let mut edge_vars = Vec::new();
+    for element in &pattern.elements {
+        match element {
+            PatternElement::Node(n) if literal => n.properties.keys().for_each(|k| w.note_node_key(k)),
+            PatternElement::Relationship(r) => {
+                if literal {
+                    r.properties.keys().for_each(|k| w.note_edge_key(k));
+                }
+                edge_vars.extend(r.variable.as_deref());
+            }
+            PatternElement::Node(_) => {}
+        }
+    }
+    for a in assignments {
+        if edge_vars.contains(&a.variable.as_str()) {
+            w.note_edge_key(&a.property);
+        } else {
+            w.note_node_key(&a.property);
+        }
+    }
+    w
 }
 
 /// Rechaza las claves reservadas en línea en los patrones que filtran:

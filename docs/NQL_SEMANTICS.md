@@ -131,7 +131,9 @@ Since 0.11.16 ([#495](https://github.com/sharop/nopaldb/issues/495)), `id` and `
 - `add` and `upsert` write their literal, so a reserved key there is stored as a property; an `upsert` keyed on a unique index over a property named `id` keeps working.
 - Cypher: `{id: 'x'}` in a pattern map is translated to `where prop(n, 'id') = 'x'`, the meaning it has in Cypher; without a variable it is an error that asks for one.
 
-Tested by `nql_reserved_keys_test` and `cypher_read_only_test::reserved_keys_in_a_pattern_map_read_the_property`.
+- Writing a property with a reserved name gives a warning, once per key and per operation (a call, a batch, a `BulkLoader` load, a transaction, an NQL statement, an `upsert_many`, an RDF import), never once per node. From Rust it is a `log::warn!`. From Python it is also a `UserWarning`, raised before the write, so with `-W error` nothing is written; RDF imports are the exception: their keys are known only after parsing, so they give the log and an entry in `report.warnings`, not a `UserWarning`. It is given when the write names the key: a property passed to an add or an upsert, or the target of a `set`. An `update` that changes another property of a node that already has `id` gives no warning.
+
+Tested by `nql_reserved_keys_test`, `reserved_key_warnings_test` and `cypher_read_only_test::reserved_keys_in_a_pattern_map_read_the_property`.
 
 ## Comparisons and values
 
