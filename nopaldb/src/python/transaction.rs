@@ -7,17 +7,20 @@ use pyo3::types::PyDict;
 use crate::Transaction as RustTransaction;
 use crate::types::{Node, Edge};
 use uuid::Uuid;
-use super::to_py_result;
+use super::{to_py_result, warn_reserved};
+use crate::graph::reserved_keys::ReservedKeyWrites;
 
 /// Python wrapper for Transaction
 #[pyclass(name = "Transaction")]
 pub struct PyTransaction {
     inner: Option<RustTransaction>,
+    /// Claves reservadas ya avisadas: un aviso por clave en la transacción.
+    reserved: ReservedKeyWrites,
 }
 
 impl PyTransaction {
     pub(crate) fn new(tx: RustTransaction) -> Self {
-        PyTransaction { inner: Some(tx) }
+        PyTransaction { inner: Some(tx), reserved: ReservedKeyWrites::new() }
     }
 
     fn take_inner(&mut self) -> PyResult<RustTransaction> {
@@ -57,7 +60,7 @@ impl PyTransaction {
         label: &str,
         properties: &Bound<'_, PyDict>
     ) -> PyResult<String> {
-        let tx = self.get_inner_mut()?;
+        self.get_inner_mut()?;
 
         // Conversor compartido de la frontera (bool antes que int — las copias
         // inline anteriores convertían True en Int(1)).
@@ -68,6 +71,10 @@ impl PyTransaction {
         for(key, value) in props{
             node = node.with_property(key, value);
         }
+        let mut reserved = ReservedKeyWrites::new();
+        reserved.note_node(&node);
+        warn_reserved(py, &self.reserved.absorb(&reserved))?;
+        let tx = self.get_inner_mut()?;
         // Propagar el error del add: antes se descartaba con `let _ =` y el
         // caller recibía el id de un nodo que quizá nunca se agregó.
         let node_id = to_py_result(crate::python::runtime::block_on(py, async {
@@ -94,12 +101,13 @@ impl PyTransaction {
     #[pyo3(signature = (source, target, edge_type, properties=None))]
     fn add_edge(
         &mut self,
+        py: Python<'_>,
         source: &str,
         target: &str,
         edge_type: &str,
         properties: Option<&Bound<'_, PyDict>>
     ) -> PyResult<String> {
-        let tx = self.get_inner_mut()?;
+        self.get_inner_mut()?;
 
         // Parse UUIDs
         let source_id = Uuid::parse_str(source)
@@ -119,6 +127,11 @@ impl PyTransaction {
         if let Some(props_dict) = properties {
             edge.properties.extend(super::pydict_to_props(props_dict)?);
         }
+
+        let mut reserved = ReservedKeyWrites::new();
+        reserved.note_edge(&edge);
+        warn_reserved(py, &self.reserved.absorb(&reserved))?;
+        let tx = self.get_inner_mut()?;
 
         // Propagar el error del add (mismo patrón que add_node)
         let edge_id = to_py_result(tx.add_edge(edge))?;

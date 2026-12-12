@@ -9,6 +9,7 @@ pub mod path;
 pub mod step;
 pub mod probe;
 pub mod edge_filter;
+pub mod reserved_keys;
 pub mod communities;
 // Bajo `embeddings-index` y no solo `hybrid`: la ruta vectorial con filtro
 // de etiqueta (`knn_in_filter`) la usa también `similar_to` (#174b). Lo que
@@ -741,7 +742,14 @@ impl Graph {
     /// escribe la siguiente. Hasta 0.10.0 solo escribía el registro: el
     /// nodo no tenía historia, y sobrescribir uno que sí la tenía la dejaba
     /// desincronizada del registro.
+    ///
+    /// Una propiedad llamada `id` o `label` deja un `log::warn!`: NQL lee
+    /// `n.id` y `n.label` del nodo, no de la propiedad (ver
+    /// [`reserved_keys`]).
     pub async fn add_node(&self, node: Node) -> Result<NodeId> {
+        let mut reserved = reserved_keys::ReservedKeyWrites::new();
+        reserved.note_node(&node);
+        reserved.log();
         self.add_node_internal(node, None).await
     }
 
@@ -1962,6 +1970,10 @@ impl Graph {
 
         let stmt = parse(nql)?;
         let executor = Executor::new(self);
+        // `add`, `update` y `upsert` que escriben una propiedad `id`/`label`
+        // (o `id`/`type`/`edge_type` en una arista): un aviso por clave y
+        // sentencia (ver [`reserved_keys`]).
+        crate::query::nql::reserved::reserved_writes(&stmt).log();
 
         match stmt {
             Statement::Query(mut q) => {
@@ -2094,8 +2106,9 @@ impl Graph {
         let at = self.storage.graph_at(timestamp).await?;
         let (nodes, edges) = (at.nodes.len(), at.edges.len());
         let graph = Graph::in_memory().await?;
-        graph.add_nodes_batch(at.nodes).await?;
-        graph.add_edges_batch(at.edges).await?;
+        // Sin avisos: es una copia del pasado, no una escritura del usuario.
+        graph.add_nodes_batch_unwarned(at.nodes).await?;
+        graph.add_edges_batch_unwarned(at.edges).await?;
         // `instanceof`/`subclassof` leen la taxonomía en memoria: sin
         // reconstruirla aquí darían `false` en el pasado sin aviso. Los
         // prefijos RDF (para nombrar clases como `prefijo:Local`) no tienen
@@ -2329,8 +2342,20 @@ impl Graph {
         Ok(())
     }
 
-    /// Agrega una arista al grafo
+    /// Agrega una arista al grafo.
+    ///
+    /// Una propiedad llamada `id`, `type` o `edge_type` deja un
+    /// `log::warn!` (ver [`reserved_keys`]).
     pub async fn add_edge(&self, edge: Edge) -> Result<EdgeId> {
+        let mut reserved = reserved_keys::ReservedKeyWrites::new();
+        reserved.note_edge(&edge);
+        reserved.log();
+        self.add_edge_unwarned(edge).await
+    }
+
+    /// [`Graph::add_edge`] sin el aviso de claves reservadas: para quien
+    /// junta los avisos de toda una operación y los emite una vez.
+    pub(crate) async fn add_edge_unwarned(&self, edge: Edge) -> Result<EdgeId> {
         let timestamp = self.next_logical_timestamp();
         self.add_edge_at(edge, timestamp).await
     }
@@ -4859,7 +4884,20 @@ impl Graph {
     /// duplicado cada nodo. Indexar aquí cuesta una escritura por propiedad,
     /// lo mismo que el camino directo; el ahorro que daba saltárselo no
     /// compensa una base cuyos índices no dicen la verdad.
+    ///
+    /// Las propiedades con nombre de clave reservada dejan un `log::warn!`
+    /// por clave para todo el lote (ver [`reserved_keys`]).
     pub async fn add_nodes_batch(&self, nodes: Vec<Node>) -> Result<Vec<NodeId>> {
+        let mut reserved = reserved_keys::ReservedKeyWrites::new();
+        for node in &nodes {
+            reserved.note_node(node);
+        }
+        reserved.log();
+        self.add_nodes_batch_unwarned(nodes).await
+    }
+
+    /// [`Graph::add_nodes_batch`] sin el aviso de claves reservadas.
+    pub(crate) async fn add_nodes_batch_unwarned(&self, nodes: Vec<Node>) -> Result<Vec<NodeId>> {
         // Single-writer apply: los lotes mutan adyacencia y no deben
         // interlevarse con otras aplicaciones físicas.
         let _gate = self.write_gate.lock().await;
@@ -4981,7 +5019,20 @@ impl Graph {
     /// Como [`Graph::add_edge`], cada extremo debe existir: si falta alguno
     /// devuelve [`NopalError::NodeNotFound`] y no escribe ninguna arista del
     /// lote.
+    ///
+    /// Las propiedades con nombre de clave reservada dejan un `log::warn!`
+    /// por clave para todo el lote (ver [`reserved_keys`]).
     pub async fn add_edges_batch(&self, edges: Vec<Edge>) -> Result<Vec<EdgeId>> {
+        let mut reserved = reserved_keys::ReservedKeyWrites::new();
+        for edge in &edges {
+            reserved.note_edge(edge);
+        }
+        reserved.log();
+        self.add_edges_batch_unwarned(edges).await
+    }
+
+    /// [`Graph::add_edges_batch`] sin el aviso de claves reservadas.
+    pub(crate) async fn add_edges_batch_unwarned(&self, edges: Vec<Edge>) -> Result<Vec<EdgeId>> {
         // Single-writer apply: los lotes mutan adyacencia y no deben
         // interlevarse con otras aplicaciones físicas.
         let _gate = self.write_gate.lock().await;
@@ -5568,6 +5619,8 @@ pub struct BulkLoader {
     /// Fase `bulk_load`: `done` = nodos + aristas escritos; `total` se
     /// desconoce hasta `finish`.
     progress: stats::ProgressReporter,
+    /// Claves reservadas ya avisadas: una vez por clave en toda la carga.
+    reserved: reserved_keys::ReservedKeyWrites,
 }
 
 /// Estadísticas de una operación de bulk load
@@ -5591,11 +5644,16 @@ impl BulkLoader {
             edges_inserted: 0,
             start_time: std::time::Instant::now(),
             progress,
+            reserved: reserved_keys::ReservedKeyWrites::new(),
         }
     }
 
-    /// Agrega un nodo al buffer.
+    /// Agrega un nodo al buffer. Una propiedad llamada `id` o `label` deja
+    /// un `log::warn!` la primera vez en la carga (ver [`reserved_keys`]).
     pub async fn add_node(&mut self, node: Node) -> Result<()> {
+        let mut reserved = reserved_keys::ReservedKeyWrites::new();
+        reserved.note_node(&node);
+        self.reserved.absorb(&reserved).log();
         self.pending_nodes.push(node);
         if self.pending_nodes.len() >= self.batch_size {
             self.flush_nodes().await?;
@@ -5603,8 +5661,12 @@ impl BulkLoader {
         Ok(())
     }
 
-    /// Agrega una arista al buffer.
+    /// Agrega una arista al buffer. Una propiedad llamada `id`, `type` o
+    /// `edge_type` deja un `log::warn!` la primera vez en la carga.
     pub async fn add_edge(&mut self, edge: Edge) -> Result<()> {
+        let mut reserved = reserved_keys::ReservedKeyWrites::new();
+        reserved.note_edge(&edge);
+        self.reserved.absorb(&reserved).log();
         self.pending_edges.push(edge);
         if self.pending_edges.len() >= self.batch_size {
             self.flush_edges().await?;
@@ -5618,7 +5680,7 @@ impl BulkLoader {
         }
         let nodes = std::mem::take(&mut self.pending_nodes);
         let count = nodes.len();
-        self.graph.add_nodes_batch(nodes).await?;
+        self.graph.add_nodes_batch_unwarned(nodes).await?;
         self.nodes_inserted += count;
         self.progress.tick((self.nodes_inserted + self.edges_inserted) as u64);
         log::debug!("Flushed {} nodes (total: {})", count, self.nodes_inserted);
@@ -5635,7 +5697,7 @@ impl BulkLoader {
         self.flush_nodes().await?;
         let edges = std::mem::take(&mut self.pending_edges);
         let count = edges.len();
-        self.graph.add_edges_batch(edges).await?;
+        self.graph.add_edges_batch_unwarned(edges).await?;
         self.edges_inserted += count;
         self.progress.tick((self.nodes_inserted + self.edges_inserted) as u64);
         log::debug!("Flushed {} edges (total: {})", count, self.edges_inserted);

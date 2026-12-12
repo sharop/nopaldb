@@ -659,7 +659,7 @@ impl Import<'_> {
             .find(|n| n.kind == NodeKind::Class && !n.properties.contains_key(PROP_IRI));
         let id = if let Some(mut node) = legacy {
             node.properties.insert(PROP_IRI.into(), PropertyValue::String(iri.into()));
-            self.graph.add_node(node.clone()).await?;
+            self.graph.add_node_internal(node.clone(), None).await?;
             self.report.warnings.push(format!(
                 "la clase `{label}` existía sin IRI (import anterior a 0.5.10): se le asignó `{iri}`"
             ));
@@ -668,7 +668,7 @@ impl Import<'_> {
             let mut node = Node::new(label.clone());
             node.kind = NodeKind::Class;
             node.properties.insert(PROP_IRI.into(), PropertyValue::String(iri.into()));
-            let id = self.graph.add_node(node).await?;
+            let id = self.graph.add_node_internal(node, None).await?;
             self.report.classes_added += 1;
             if !declared {
                 self.report.warnings.push(format!(
@@ -727,7 +727,7 @@ impl Import<'_> {
                 let mut node = self.graph.get_node(id).await?;
                 if node.properties.remove(PROP_PLACEHOLDER).is_some() {
                     node.label = class.to_string();
-                    self.graph.add_node(node).await?;
+                    self.graph.add_node_internal(node, None).await?;
                     if !self.replaced.contains(&id) {
                         self.report.instances_added += 1;
                     }
@@ -748,7 +748,7 @@ impl Import<'_> {
             node.properties.insert(PROP_PLACEHOLDER.into(), PropertyValue::Bool(true));
             self.report.placeholders_created += 1;
         }
-        let id = self.graph.add_node(node).await?;
+        let id = self.graph.add_node_internal(node, None).await?;
         self.nodes.insert(iri.to_string(), Some(id));
         Ok(id)
     }
@@ -774,7 +774,7 @@ impl Import<'_> {
         }
         let edge = Edge::new(source, target, edge_type)
             .with_property(PROP_IRI, PropertyValue::String(pred_iri.into()));
-        self.graph.add_edge(edge).await?;
+        self.graph.add_edge_unwarned(edge).await?;
         Ok(true)
     }
 
@@ -807,7 +807,7 @@ impl Import<'_> {
             changed = true;
         }
         if changed {
-            self.graph.add_node(node).await?;
+            self.graph.add_node_internal(node, None).await?;
         }
 
         let mut blanks = Vec::new();
@@ -1179,7 +1179,13 @@ pub(crate) async fn import_parsed(
             }
         }
     }
+    // Una propiedad de dato llamada `id` o `label` se avisa una vez por
+    // import, no por nodo (ver `graph::reserved_keys`).
+    let mut reserved = crate::graph::reserved_keys::ReservedKeyWrites::new();
     for (subj, values) in props {
+        for key in values.keys() {
+            reserved.note_node_key(key);
+        }
         let id = im.ensure_node(&subj).await?;
         let mut node = im.graph.get_node(id).await?;
         let mut changed = false;
@@ -1191,7 +1197,7 @@ pub(crate) async fn import_parsed(
             }
         }
         if changed {
-            im.graph.add_node(node).await?;
+            im.graph.add_node_internal(node, None).await?;
         }
     }
 
@@ -1205,6 +1211,14 @@ pub(crate) async fn import_parsed(
     im.graph.merge_rdf_properties(&im.claimed_properties).await?;
     let catalog = im.graph.rdf_prefixes().await?;
     im.taxonomy.set_prefixes(catalog);
+
+    reserved.log();
+    for key in reserved.node_keys() {
+        let what = if key == "id" { "el id" } else { "la etiqueta" };
+        im.report.warnings.push(format!(
+            "la propiedad de dato `{key}` se guardó como propiedad, pero en NQL `n.{key}` es {what} del nodo: se lee con prop(n, '{key}')"
+        ));
+    }
 
     if im.legacy_seen > 0 {
         im.report.warnings.push(format!(

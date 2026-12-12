@@ -194,6 +194,7 @@ impl Graph {
     /// Returns the outcome and the node's id.
     pub async fn upsert_node(&self, req: UpsertRequest) -> Result<(UpsertOutcome, NodeId)> {
         let key_value = req.key_value()?;
+        req.reserved_writes().log();
 
         // Serialize concurrent upserts of the same business key.
         let lock = key_lock_for(&req.label, &req.key, &key_value);
@@ -256,6 +257,11 @@ impl Graph {
         &self,
         reqs: Vec<UpsertRequest>,
     ) -> Result<Vec<(UpsertOutcome, NodeId)>> {
+        let mut reserved = super::reserved_keys::ReservedKeyWrites::new();
+        for req in &reqs {
+            reserved.extend(&req.reserved_writes());
+        }
+        reserved.log();
         let mut out = Vec::with_capacity(reqs.len());
         let mut progress = self.ops.reporter("upsert_batch", Some(reqs.len() as u64));
         for chunk in reqs.chunks(UPSERT_TX_ROWS) {
@@ -325,7 +331,7 @@ impl Graph {
                 (UpsertOutcome::Unchanged, id)
             } else {
                 let node = Node::with_id(id, req.label.clone()).with_properties(req.props.clone());
-                tx.add_node(node).await?;
+                tx.add_node_unwarned(node).await?;
                 (UpsertOutcome::Updated, id)
             }
         } else {
@@ -337,7 +343,7 @@ impl Graph {
                     let node = Node::with_id(crate::types::fresh_id(), req.label.clone())
                         .with_properties(req.props.clone());
                     let id = node.id;
-                    tx.add_node(node).await?;
+                    tx.add_node_unwarned(node).await?;
                     (UpsertOutcome::Created, id)
                 }
                 1 => {
@@ -347,7 +353,7 @@ impl Graph {
                     } else {
                         let node = Node::with_id(old.id, req.label.clone())
                             .with_properties(req.props.clone());
-                        tx.add_node(node).await?;
+                        tx.add_node_unwarned(node).await?;
                         (UpsertOutcome::Updated, old.id)
                     }
                 }
@@ -382,7 +388,7 @@ impl Graph {
             if !already {
                 let mut edge = Edge::new(node_id, target_id, link.edge_type.clone());
                 edge.properties = link.props.clone();
-                tx.add_edge(edge)?;
+                tx.add_edge_unwarned(edge)?;
                 state
                     .edges
                     .insert((node_id, link.edge_type.clone(), target_id));
@@ -526,7 +532,7 @@ impl Graph {
             for ((node, exists), props) in found_nodes.into_iter().zip(maps.nodes) {
                 let o = outcome(exists, &node.properties, &props);
                 if o != UpsertOutcome::Unchanged {
-                    tx.add_node(Node::with_id(node.id, node.label).with_properties(props)).await?;
+                    tx.add_node_unwarned(Node::with_id(node.id, node.label).with_properties(props)).await?;
                 }
                 out.nodes.push((o, node.id));
             }
@@ -534,7 +540,7 @@ impl Graph {
                 let o = outcome(exists, &edge.properties, &props);
                 if o != UpsertOutcome::Unchanged {
                     edge.properties = props;
-                    tx.add_edge(edge.clone())?;
+                    tx.add_edge_unwarned(edge.clone())?;
                 }
                 out.edges.push((o, edge.id));
             }
@@ -639,7 +645,7 @@ impl Graph {
                     let stub = Node::with_id(crate::types::fresh_id(), link.target_label.clone())
                         .with_property(link.target_key.clone(), link.target_key_value.clone());
                     let id = stub.id;
-                    tx.add_node(stub.clone()).await?;
+                    tx.add_node_unwarned(stub.clone()).await?;
                     state.nodes.insert(kid, (id, stub.properties));
                     Ok(id)
                 } else {
@@ -675,6 +681,25 @@ impl Graph {
 }
 
 impl UpsertRequest {
+    /// Claves reservadas que este upsert escribe como propiedades: las de
+    /// `props`, las de cada enlace y la clave del stub que crearía (ver
+    /// [`super::reserved_keys`]).
+    pub fn reserved_writes(&self) -> super::reserved_keys::ReservedKeyWrites {
+        let mut w = super::reserved_keys::ReservedKeyWrites::new();
+        for key in self.props.keys() {
+            w.note_node_key(key);
+        }
+        for link in &self.links {
+            for key in link.props.keys() {
+                w.note_edge_key(key);
+            }
+            if link.create_target_stub {
+                w.note_node_key(&link.target_key);
+            }
+        }
+        w
+    }
+
     /// The key property's value, or the error every upsert path reports when
     /// `props` does not carry the key.
     fn key_value(&self) -> Result<PropertyValue> {

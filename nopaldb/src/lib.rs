@@ -126,6 +126,7 @@ pub use graph::{
     EmbeddingIndexStats, GcAutoSummary, GcRun, GcSection, GraphSection, IndexSection, OpenPhasesMs,
     Progress, ProgressCallback, RecoverySection, StatsReport, StorageSection, WalSection,
 };
+pub use graph::reserved_keys::{ReservedKeyWrites, EDGE_RESERVED_KEYS, NODE_RESERVED_KEYS};
 #[cfg(feature = "embeddings-index")]
 pub use graph::SharedHnswIndex;
 pub use graph::{CandidateIds, CandidateSet};

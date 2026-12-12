@@ -963,7 +963,11 @@ impl PyGraph {
     fn execute_nql(&self, py: Python<'_>, query: &str) -> PyResult<PyNqlResult> {
         let graph = self.graph()?;
         let query_str = query.to_string();
-
+        // Avisos antes de escribir (con `-W error` la escritura no ocurre).
+        // Un error de sintaxis se deja a la ejecución, que lo reporta.
+        if let Ok(statement) = crate::query::nql::parse(query) {
+            super::warn_reserved(py, &crate::query::nql::reserved::reserved_writes(&statement))?;
+        }
 
         let result = crate::python::runtime::block_on(py, async move { graph.execute_statement(&query_str).await });
 
@@ -2510,6 +2514,7 @@ impl PyGraph {
     ) -> PyResult<(String, String)> {
         let graph = self.graph()?;
         let req = build_upsert_request(label, key, props, vector, model, links)?;
+        super::warn_reserved(py, &req.reserved_writes())?;
         let (outcome, id) = to_py_result(crate::python::runtime::block_on(py, async move {
             graph.upsert_node(req).await
         }))?;
@@ -2542,6 +2547,11 @@ impl PyGraph {
             })?;
             reqs.push(build_upsert_request_from_dict(dict)?);
         }
+        let mut reserved = crate::graph::reserved_keys::ReservedKeyWrites::new();
+        for req in &reqs {
+            reserved.extend(&req.reserved_writes());
+        }
+        super::warn_reserved(py, &reserved)?;
         let out = to_py_result(crate::python::runtime::block_on(py, async move {
             graph.upsert_batch(reqs).await
         }))?;

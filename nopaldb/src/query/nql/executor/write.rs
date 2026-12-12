@@ -90,7 +90,7 @@ impl<'a> WriteExecutor<'a> {
                     // If there's a pending relationship, buffer the edge in tx
                     if let (Some(source_id), Some(rel_pattern)) = (last_node_id, pending_rel.take()) {
                         let edge = self.build_edge_for_add(source_id, node_id, &rel_pattern)?;
-                        tx.add_edge(edge)?;
+                        tx.add_edge_unwarned(edge)?;
                         edges_created += 1;
                     }
 
@@ -180,7 +180,7 @@ impl<'a> WriteExecutor<'a> {
         };
 
         // Buffer in transaction — not persisted until commit
-        let node_id = tx.add_node(node).await?;
+        let node_id = tx.add_node_unwarned(node).await?;
 
         Ok((node_id, true))
     }
@@ -603,7 +603,7 @@ impl<'a> WriteExecutor<'a> {
             }
 
             if changed {
-                tx.add_node(node).await?;
+                tx.add_node_unwarned(node).await?;
                 nodes_updated += 1;
             }
         }
@@ -622,7 +622,7 @@ impl<'a> WriteExecutor<'a> {
             }
 
             if changed {
-                tx.add_edge(edge)?;
+                tx.add_edge_unwarned(edge)?;
                 edges_updated += 1;
             }
         }
