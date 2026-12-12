@@ -120,6 +120,11 @@ En detalle:
   (`NodeKind::Class`, p. ej. un `owl:Class` importado); en NQL se piden con
   `is_class(n)`.
 - **Ids** son los de NopalDB (strings UUID), no enteros.
+- **`id`, `label`, `type` como nombres de propiedad.** En un mapa de patrón,
+  `(n {id: 'x'})` es la propiedad guardada, como en Cypher: se traduce a
+  `where prop(n, 'id') = 'x'` y pide una variable en ese nodo o relación
+  (0.11.16). Fuera del mapa, `n.id` es el id de NopalDB y `n.label` la
+  etiqueta, como en NQL; en NQL la propiedad guardada es `prop(n, 'id')`.
 
 Los null se ordenan como en Cypher: al final con `ASC`, al principio con
 `DESC`.

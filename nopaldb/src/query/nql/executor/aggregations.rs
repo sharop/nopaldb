@@ -326,11 +326,7 @@ async fn execute_per_node_algorithms(
                     let value = if v != variable {
                         None
                     } else {
-                        match property.as_str() {
-                            "id" | "" => Some(PropertyValue::String(node.id.to_string())),
-                            "label" => Some(PropertyValue::String(node.label.clone())),
-                            p => node.properties.get(p).cloned(),
-                        }
+                        crate::query::nql::reserved::node_value(node, property)
                     };
                     if let Some(value) = value {
                         row.set(key, value);
@@ -554,11 +550,7 @@ async fn having_scalar(
             Some(evaluate_aggregation(graph, expr, nodes, variable, &None, ctx).await?.1)
         }
         Expression::Property { variable: v, property } if v == variable => {
-            nodes.first().and_then(|n| match property.as_str() {
-                "id" => Some(PropertyValue::String(n.id.to_string())),
-                "label" => Some(PropertyValue::String(n.label.clone())),
-                p => n.properties.get(p).cloned(),
-            })
+            nodes.first().and_then(|n| crate::query::nql::reserved::node_value(n, property))
         }
         _ => None,
     })

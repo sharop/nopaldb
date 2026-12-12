@@ -120,6 +120,12 @@ In detail:
   e.g. an imported `owl:Class`) since 0.11.5; add `is_class(n)` in NQL to get
   them.
 - **Ids** are NopalDB ids (UUID strings), not integers.
+- **`id`, `label`, `type` as property names.** In a pattern map,
+  `(n {id: 'x'})` is the stored property, as in Cypher: it is translated to
+  `where prop(n, 'id') = 'x'` and needs a variable on that node or
+  relationship (0.11.16). Outside a pattern map, `n.id` is the NopalDB id and
+  `n.label` the label, as in NQL; write `prop(n, 'id')` in NQL for the stored
+  property.
 
 Nulls sort as in Cypher: last with `ASC`, first with `DESC`.
 

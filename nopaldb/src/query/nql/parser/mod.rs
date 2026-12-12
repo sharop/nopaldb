@@ -23,7 +23,9 @@ pub fn parse(input: &str) -> Result<Statement> {
 
     for pair in pairs {
         if pair.as_rule() == Rule::statement {
-            return ast_builder.build_statement(pair);
+            let statement = ast_builder.build_statement(pair)?;
+            crate::query::nql::reserved::check_inline_reserved(&statement)?;
+            return Ok(statement);
         }
     }
 
@@ -1399,6 +1401,9 @@ impl AstBuilder {
         // formas distintas (#328). Uno desconocido queda como está y el
         // validador lo rechaza con su nombre.
         let name = canonical_function_name(&name).map_or(name, str::to_string);
+        if name == "prop" {
+            return prop_call(args);
+        }
         Ok(Expression::FunctionCall { name, args })
     }
 
@@ -2065,5 +2070,29 @@ mod tests {
         } else {
             panic!("Expected Query");
         }
+    }
+}
+
+/// `prop(var, 'key')`: the stored property `key` of `var`, even when `key`
+/// is `id`, `label` or `type`, which `var.key` reads from the system (#495).
+/// Rewritten here into a property with a marked key, so every clause that
+/// takes a property takes this too (see `query::nql::reserved`).
+fn prop_call(args: Vec<Expression>) -> Result<Expression> {
+    let usage = "prop() takes a variable and a property name in quotes: prop(n, 'label')";
+    match args.as_slice() {
+        [Expression::Property { variable, property }, Expression::Literal(PropertyValue::String(key))]
+            if property.is_empty() =>
+        {
+            if key.is_empty() || key.contains('.') || key.contains(['\u{1}', '\u{2}']) {
+                return Err(NopalError::QueryParseError(format!(
+                    "prop({variable}, '{key}'): the property name cannot be empty or contain '.'"
+                )));
+            }
+            Ok(Expression::Property {
+                variable: variable.clone(),
+                property: crate::query::nql::reserved::stored_ref(key),
+            })
+        }
+        _ => Err(NopalError::QueryParseError(usage.into())),
     }
 }

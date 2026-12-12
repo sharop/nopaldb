@@ -64,6 +64,7 @@ The `FROM` clause defines the "shape" or pattern you are looking for in the grap
 - `(p:Person)`: Matches nodes with label "Person" and calls them `p`.
 - `(n)`: Matches any node.
 - `(p:Person {city: "NYC"})`: **New!** Matches Person nodes having property `city` equal to "NYC".
+- `id` and `label` (on a relationship `id`, `type` and `edge_type`) cannot go inline: `n.id` and `n.label` are the node's id and label, not properties. For a stored property with that name, write `where prop(n, 'label') = "x"` (0.11.16, [#495](https://github.com/sharop/nopaldb/issues/495)). `add` and `upsert` still write them as properties.
 
 ### Relationship Patterns
 Relationships connect nodes. The arrow direction matters.
@@ -159,7 +160,8 @@ The columns come from `find`, the same whatever path runs the query (index or sc
 
 - One column per projection, in the order of `find`.
 - The alias is the name. Without one, the name is the text of the expression: `count(*)`, `sum(n.age)`, `degree(n)`, `n.name`.
-- `*` and `all(p)` are expanded: for each variable, `p.id`, `p.label` (`r.type` for a relationship), then the properties sorted.
+- `*` and `all(p)` are expanded: for each variable, `p.id`, `p.label` (`r.type` for a relationship), then the properties sorted. A stored property named `id` or `label` (`id`, `type` or `edge_type` on a relationship) goes in the column `prop(p, 'label')`, never in `p.label` (0.11.16).
+- `prop(p, 'key')` reads the stored property `key` even when it is named `id`, `label` or `type`; it works in `find`, `where`, `group by`, `order by`, `update`, `delete` and `set`, and its column is `prop(p, 'key')`.
 - A literal is a constant column: `find n.name, 1 as one`.
 - Two columns with one name are an error: `find n.a as x, n.b as x`.
 - With `group by`, every column is a group key or an aggregate: `find n.age, count(*) … group by n.city` is an error, and so is a per-node algorithm (`pagerank(n)`): write `avg(pagerank(n))`. `*` and `all(p)` cannot be used with `group by`.
@@ -972,7 +974,7 @@ where a.risk_flag = true and c.risk_flag = true
 Retrieve user profile and permissions.
 ```nql
 find u.username, r.role_name
-from (u:User {id: "12345"}) -> [:HAS_ROLE] -> (r:Role)
+from (u:User {username: "ana"}) -> [:HAS_ROLE] -> (r:Role)
 ```
 
 ---

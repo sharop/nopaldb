@@ -120,6 +120,19 @@ Tested by:
 - (e) `nql_arithmetic_test::overflow_and_division_by_zero_are_named_errors`, `nql_where_candidates_test::a_search_must_be_a_root_conjunct`, `nql_unknown_functions_test::an_unknown_function_is_a_named_error_in_every_clause`, `nql_unknown_functions_test::writes_with_an_unknown_function_are_errors_and_change_nothing`, `nql_unknown_functions_test::known_functions_are_matched_without_case`, `nql_update_set_values_test::a_value_it_cannot_evaluate_is_an_error_and_writes_nothing`;
 - (f) `mvcc_stamp_model_proptest` (a node pattern and an edge pattern at every timestamp against a brute-force model, also after reopening), `nql_at_timestamp_test::en_el_ultimo_commit_es_el_presente`, `nql_at_timestamp_test::bajo_el_horizonte_del_gc`, `nql_at_timestamp_test::bajo_el_suelo_de_una_base_adoptada`, `nql_at_timestamp_test::funciones_sin_historia_rechazadas`.
 
+## Reserved keys
+
+Since 0.11.16 ([#495](https://github.com/sharop/nopaldb/issues/495)), `id` and `label` on a node, and `id`, `type` and `edge_type` on a relationship, mean the same thing in every clause: the system's id, label and type.
+
+- `n.id`, `n.label`, `r.type` and `r.edge_type` read the system values in projection, `where`, `group by`, `order by`, `set` and `explain`, never a stored property with that name.
+- `prop(n, 'label')` reads the stored property `label`, also in projection, `where`, `group by`, `order by`, `update`/`delete` and inside `set`. Its column is `prop(n, 'label')`, with either kind of quote. For a key that is not reserved it is the same as `n.key`. An index on the stored property serves `prop(n, 'label') = …`; `n.label = …` never goes to it.
+- `all(n)` and `*` give the system values in `n.id` and `n.label` (`r.id`, `r.type`), and a stored property with a reserved name in the column `prop(n, 'label')`. Until 0.11.15 the stored value overwrote `n.id` and `n.label` without a word.
+- Inline, a reserved key is an error in `find`, `update`, `delete`, `explain` and `exists(…)`: `(n {label: 'x'})` read the stored property while `n.label` read the system label. The message points to `where prop(n, 'label') = …`. It did not change to read the system value, because a query that works today would then return no rows without warning. Inline keys that are not reserved are unchanged, and the set depends on the kind: `(n:Doc {type: 'pdf'})` and `-[r {label: 'x'}]->` are ordinary properties.
+- `add` and `upsert` write their literal, so a reserved key there is stored as a property; an `upsert` keyed on a unique index over a property named `id` keeps working.
+- Cypher: `{id: 'x'}` in a pattern map is translated to `where prop(n, 'id') = 'x'`, the meaning it has in Cypher; without a variable it is an error that asks for one.
+
+Tested by `nql_reserved_keys_test` and `cypher_read_only_test::reserved_keys_in_a_pattern_map_read_the_property`.
+
 ## Comparisons and values
 
 Current behaviour, which the tests pin down:

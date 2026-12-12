@@ -5,6 +5,7 @@
 pub mod parser;
 pub mod executor;
 pub(crate) mod validator;
+pub(crate) mod reserved;
 
 // Re-exports
 pub use parser::ast::{Query, Statement};
