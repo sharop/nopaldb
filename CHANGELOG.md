@@ -76,7 +76,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Antes había que hacer `drop_index` + crear, y una caída entre las dos
   dejaba la base sin índice. Sobre un índice que ya es único es un error.
 
+- **`prop(n, 'clave')` en NQL (#495).** Lee la propiedad guardada `clave`
+  aunque se llame `id`, `label` o `type`, que `n.clave` lee del sistema.
+  Vale en `find`, `where`, `group by`, `order by`, `update`, `delete` y
+  `set`; su columna es `prop(n, 'clave')`, y un índice sobre la propiedad
+  la sirve.
+
 ### Changed
+- **Claves reservadas en línea son un error (#495).** `(n {label: …})` e
+  `(n {id: …})` en un nodo, y `{id: …}`, `{type: …}` o `{edge_type: …}` en
+  una relación, dan error en `find`, `update`, `delete`, `explain` y
+  `exists(…)`; el mensaje indica `where prop(n, 'label') = …`. Hasta
+  0.11.15 leían la propiedad guardada mientras `n.label` leía la etiqueta.
+  No pasaron a leer el valor del sistema: una consulta que hoy funciona
+  daría 0 filas sin avisar. `add` y `upsert` las siguen escribiendo como
+  propiedades. En Cypher, `{id: 'x'}` en un patrón se traduce a
+  `where prop(n, 'id') = 'x'` (pide una variable).
+- **`r.edge_type` en la proyección de un patrón** es el tipo de la arista,
+  como ya lo era en `where`; antes leía una propiedad `edge_type`.
 - **`IndexInfo` tiene un campo nuevo** (`entries`); el código que la
   construye con todos los campos deja de compilar.
 - **`ExpandOptions` y `PathOptions` tienen campos nuevos** (`edge_filter`, y
@@ -84,6 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   campos deja de compilar; basta con añadir `..Default::default()`.
 
 ### Fixed
+- **`find all(n)` devolvía en `n.id` y `n.label` una propiedad guardada con
+  ese nombre (#495)**, en vez del id y la etiqueta del nodo, y sin avisar
+  (igual `all(r)` con `r.id`). Ahora `all(n)` y `*` dan siempre los del
+  sistema y la propiedad homónima sale en la columna `prop(n, 'label')`. En
+  `*` esas propiedades se perdían.
+- **`where n.label = …` podía ir a un índice sobre una propiedad guardada
+  `label` (#495)** y perder los nodos sin ella. Ahora recorre la etiqueta.
 - **La marca de índice único podía perderse con una caída (#496).** Vivía en
   el catálogo, que redb hace durable en su siguiente commit diferido, no en
   el WAL. Un `create_unique_index` que ya había vuelto podía deshacerse si

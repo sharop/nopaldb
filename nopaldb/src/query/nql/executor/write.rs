@@ -732,11 +732,7 @@ impl<'a> WriteExecutor<'a> {
     fn assignment_value_for_edge(&self, before: &Edge, var: &str, expr: &Expression) -> Result<PropertyValue> {
         let value = value_ops::scalar(expr, &mut |e| match e {
             Expression::Literal(v) => Ok(Some(v.clone())),
-            Expression::Property { variable, property } if variable == var => Ok(match property.as_str() {
-                "" | "id" => Some(PropertyValue::String(before.id.to_string())),
-                "type" | "edge_type" => Some(PropertyValue::String(before.edge_type.clone())),
-                p => before.properties.get(p).cloned(),
-            }),
+            Expression::Property { variable, property } if variable == var => Ok(crate::query::nql::reserved::edge_value(before, property)),
             other => Err(operators::unsupported_here(other)),
         })?;
         Ok(value.unwrap_or(PropertyValue::Null))
@@ -802,11 +798,7 @@ mod tests {
 
 /// `id`, `label` or a property of `node`.
 fn node_field(node: &Node, property: &str) -> Option<PropertyValue> {
-    match property {
-        "" | "id" => Some(PropertyValue::String(node.id.to_string())),
-        "label" => Some(PropertyValue::String(node.label.clone())),
-        p => node.properties.get(p).cloned(),
-    }
+    crate::query::nql::reserved::node_value(node, property)
 }
 
 /// `delete (n:Felino)` / `update (n:Felino)` no tocan el nodo de la clase

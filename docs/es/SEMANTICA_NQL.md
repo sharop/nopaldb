@@ -120,6 +120,19 @@ Lo comprueban:
 - (e) `nql_arithmetic_test::overflow_and_division_by_zero_are_named_errors`, `nql_where_candidates_test::a_search_must_be_a_root_conjunct`, `nql_unknown_functions_test::an_unknown_function_is_a_named_error_in_every_clause`, `nql_unknown_functions_test::writes_with_an_unknown_function_are_errors_and_change_nothing`, `nql_unknown_functions_test::known_functions_are_matched_without_case`, `nql_update_set_values_test::a_value_it_cannot_evaluate_is_an_error_and_writes_nothing`;
 - (f) `mvcc_stamp_model_proptest` (un patrón de nodos y uno de aristas en cada timestamp contra un modelo de fuerza bruta, también tras reabrir), `nql_at_timestamp_test::en_el_ultimo_commit_es_el_presente`, `nql_at_timestamp_test::bajo_el_horizonte_del_gc`, `nql_at_timestamp_test::bajo_el_suelo_de_una_base_adoptada`, `nql_at_timestamp_test::funciones_sin_historia_rechazadas`.
 
+## Claves reservadas
+
+Desde 0.11.16 ([#495](https://github.com/sharop/nopaldb/issues/495)), `id` y `label` en un nodo, e `id`, `type` y `edge_type` en una relación, significan lo mismo en toda la consulta: el id, la etiqueta y el tipo del sistema.
+
+- `n.id`, `n.label`, `r.type` y `r.edge_type` leen los valores del sistema en la proyección, `where`, `group by`, `order by`, `set` y `explain`, nunca una propiedad guardada con ese nombre.
+- `prop(n, 'label')` lee la propiedad guardada `label`, también en la proyección, `where`, `group by`, `order by`, `update`/`delete` y dentro de `set`. Su columna es `prop(n, 'label')`, con cualquier tipo de comillas. Para una clave no reservada es lo mismo que `n.clave`. Un índice sobre la propiedad guardada sirve a `prop(n, 'label') = …`; `n.label = …` nunca va a él.
+- `all(n)` y `*` dan los valores del sistema en `n.id` y `n.label` (`r.id`, `r.type`), y una propiedad guardada con nombre reservado en la columna `prop(n, 'label')`. Hasta 0.11.15 el valor guardado pisaba `n.id` y `n.label` sin avisar.
+- En línea, una clave reservada es un error en `find`, `update`, `delete`, `explain` y `exists(…)`: `(n {label: 'x'})` leía la propiedad guardada mientras `n.label` leía la etiqueta. El mensaje indica `where prop(n, 'label') = …`. No pasó a leer el valor del sistema porque una consulta que hoy funciona devolvería 0 filas sin avisar. Las claves en línea no reservadas no cambian, y el conjunto depende del tipo: `(n:Doc {type: 'pdf'})` y `-[r {label: 'x'}]->` son propiedades comunes.
+- `add` y `upsert` escriben su literal, así que ahí una clave reservada se guarda como propiedad; un `upsert` cuya clave es un índice único sobre una propiedad `id` sigue funcionando.
+- Cypher: `{id: 'x'}` en un mapa de patrón se traduce a `where prop(n, 'id') = 'x'`, que es lo que significa en Cypher; sin variable es un error que la pide.
+
+Lo prueban `nql_reserved_keys_test` y `cypher_read_only_test::reserved_keys_in_a_pattern_map_read_the_property`.
+
 ## Comparaciones y valores
 
 Comportamiento actual, fijado por los tests:

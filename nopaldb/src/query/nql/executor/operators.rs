@@ -170,23 +170,16 @@ impl<'a> RowStream for ProjectNodesStream<'a> {
                     let parts: Vec<&str> = proj.split('.').collect();
                     if parts.len() == 2 && parts[0] == self.variable {
                         let prop = parts[1];
-                        if prop.is_empty() {
-                            // `find n from (n)` — bare variable, devolver id del nodo
-                            row.set(proj, PropertyValue::String(node.id.to_string()));
-                        } else if prop == "*" {
+                        if prop == "*" {
                             // `find all(n)`: buscaba una propiedad llamada `*` y
-                            // la fila salía vacía (#331).
-                            row.set(format!("{}.id", self.variable), PropertyValue::String(node.id.to_string()));
-                            row.set(format!("{}.label", self.variable), PropertyValue::String(node.label.clone()));
-                            for (key, val) in &node.properties {
-                                row.set(format!("{}.{}", self.variable, key), val.clone());
+                            // la fila salía vacía (#331). Una propiedad `id` o
+                            // `label` pisaba la del sistema (#495).
+                            for (key, val) in crate::query::nql::reserved::node_columns(&self.variable, &node) {
+                                row.set(key, val);
                             }
-                        } else if prop == "label" {
-                             row.set(proj, PropertyValue::String(node.label.clone()));
-                        } else if prop == "id" {
-                             row.set(proj, PropertyValue::String(node.id.to_string()));
-                        } else if let Some(val) = node.properties.get(prop) {
-                             row.set(proj, val.clone());
+                        } else if let Some(val) = crate::query::nql::reserved::node_value(&node, prop) {
+                            // `find n from (n)` (prop vacío) da el id.
+                            row.set(proj, val);
                         }
                     } else if parts.len() == 1 && parts[0] == self.variable {
                          row.set(proj, PropertyValue::String(node.id.to_string()));
@@ -217,11 +210,9 @@ impl<'a> RowStream for ProjectWildcardStream<'a> {
         Box::pin(async move {
             if let Some(node) = self.input.next().await? {
                 let mut row = Row::new();
-                for (key, val) in &node.properties {
-                    row.set(format!("{}.{}", self.variable, key), val.clone());
+                for (key, val) in crate::query::nql::reserved::node_columns(&self.variable, &node) {
+                    row.set(key, val);
                 }
-                row.set(format!("{}.label", self.variable), PropertyValue::String(node.label.clone()));
-                row.set(format!("{}.id", self.variable), PropertyValue::String(node.id.to_string()));
                 Ok(Some(row))
             } else {
                 Ok(None)
@@ -493,16 +484,10 @@ impl<'a> RowStream for ProjectPatternStream<'a> {
                 let mut row = Row::new();
                 for proj in &self.projections {
                     if proj == "*" {
-                        for (k, v) in &m.source.properties { row.set(format!("{}.{}", self.source_var, k), v.clone()); }
-                        for (k, v) in &m.target.properties { row.set(format!("{}.{}", self.target_var, k), v.clone()); }
-                        row.set(format!("{}.label", self.source_var), PropertyValue::String(m.source.label.clone()));
-                        row.set(format!("{}.id", self.source_var), PropertyValue::String(m.source.id.to_string()));
-                        row.set(format!("{}.label", self.target_var), PropertyValue::String(m.target.label.clone()));
-                        row.set(format!("{}.id", self.target_var), PropertyValue::String(m.target.id.to_string()));
+                        for (k, v) in crate::query::nql::reserved::node_columns(&self.source_var, &m.source) { row.set(k, v); }
+                        for (k, v) in crate::query::nql::reserved::node_columns(&self.target_var, &m.target) { row.set(k, v); }
                         if let (Some(ev), Some(e)) = (&self.edge_var, &m.edge) {
-                            for (k, v) in &e.properties { row.set(format!("{}.{}", ev, k), v.clone()); }
-                            row.set(format!("{}.type", ev), PropertyValue::String(e.edge_type.clone()));
-                            row.set(format!("{}.id", ev), PropertyValue::String(e.id.to_string()));
+                            for (k, v) in crate::query::nql::reserved::edge_columns(ev, e) { row.set(k, v); }
                         }
                         continue;
                     }
@@ -512,39 +497,25 @@ impl<'a> RowStream for ProjectPatternStream<'a> {
                         let prop = parts[1];
                         if prop == "*" {
                             if var == self.source_var {
-                                for (k, v) in &m.source.properties { row.set(format!("{}.{}", self.source_var, k), v.clone()); }
-                                row.set(format!("{}.label", self.source_var), PropertyValue::String(m.source.label.clone()));
-                                row.set(format!("{}.id", self.source_var), PropertyValue::String(m.source.id.to_string()));
+                                for (k, v) in crate::query::nql::reserved::node_columns(&self.source_var, &m.source) { row.set(k, v); }
                             } else if var == self.target_var {
-                                for (k, v) in &m.target.properties { row.set(format!("{}.{}", self.target_var, k), v.clone()); }
-                                row.set(format!("{}.label", self.target_var), PropertyValue::String(m.target.label.clone()));
-                                row.set(format!("{}.id", self.target_var), PropertyValue::String(m.target.id.to_string()));
+                                for (k, v) in crate::query::nql::reserved::node_columns(&self.target_var, &m.target) { row.set(k, v); }
                             } else if let Some(ev) = &self.edge_var
                                 && ev == var
                                 && let Some(e) = &m.edge
                             {
-                                for (k, v) in &e.properties { row.set(format!("{}.{}", ev, k), v.clone()); }
-                                row.set(format!("{}.type", ev), PropertyValue::String(e.edge_type.clone()));
-                                row.set(format!("{}.id", ev), PropertyValue::String(e.id.to_string()));
+                                for (k, v) in crate::query::nql::reserved::edge_columns(ev, e) { row.set(k, v); }
                             }
                         } else if var == self.source_var {
-                            if prop.is_empty() { row.set(proj, PropertyValue::String(m.source.id.to_string())); }
-                            else if prop == "label" { row.set(proj, PropertyValue::String(m.source.label.clone())); }
-                            else if prop == "id" { row.set(proj, PropertyValue::String(m.source.id.to_string())); }
-                            else if let Some(v) = m.source.properties.get(prop) { row.set(proj, v.clone()); }
+                            if let Some(v) = crate::query::nql::reserved::node_value(&m.source, prop) { row.set(proj, v); }
                         } else if var == self.target_var {
-                            if prop.is_empty() { row.set(proj, PropertyValue::String(m.target.id.to_string())); }
-                            else if prop == "label" { row.set(proj, PropertyValue::String(m.target.label.clone())); }
-                            else if prop == "id" { row.set(proj, PropertyValue::String(m.target.id.to_string())); }
-                            else if let Some(v) = m.target.properties.get(prop) { row.set(proj, v.clone()); }
+                            if let Some(v) = crate::query::nql::reserved::node_value(&m.target, prop) { row.set(proj, v); }
                         } else if let Some(ev) = &self.edge_var
                             && ev == var
                             && let Some(e) = &m.edge
+                            && let Some(v) = crate::query::nql::reserved::edge_value(e, prop)
                         {
-                            if prop.is_empty() { row.set(proj, PropertyValue::String(e.id.to_string())); }
-                            else if prop == "type" { row.set(proj, PropertyValue::String(e.edge_type.clone())); }
-                            else if prop == "id" { row.set(proj, PropertyValue::String(e.id.to_string())); }
-                            else if let Some(v) = e.properties.get(prop) { row.set(proj, v.clone()); }
+                            row.set(proj, v);
                         }
                     } else if parts.len() == 1 {
                         let var = parts[0];
@@ -587,10 +558,7 @@ fn node_leaf(node: &Node, expr: &Expression, expected_var: &str) -> crate::error
         Expression::Literal(val) => Ok(Some(val.clone())),
         Expression::Property { variable, property } => {
             if variable != expected_var { return Ok(None); }
-            if property.is_empty() { return Ok(Some(PropertyValue::String(node.id.to_string()))); }
-            if property == "label" { return Ok(Some(PropertyValue::String(node.label.clone()))); }
-            if property == "id" { return Ok(Some(PropertyValue::String(node.id.to_string()))); }
-            Ok(node.properties.get(property).cloned())
+            Ok(crate::query::nql::reserved::node_value(node, property))
         }
         // Las ontology predicates (instanceOf/subClassOf) requieren acceso al grafo.
         // Sin él, retornar false para evitar que todos los nodos pasen el filtro.
@@ -645,15 +613,11 @@ fn pattern_leaf(m: &PatternMatch, expr: &Expression, source_var: &str, target_va
             }
             let node = if variable == source_var { &m.source } else if variable == target_var { &m.target } else {
                 if let Some(e) = &m.edge {
-                    if property == "type" || property == "edge_type" { return Ok(Some(PropertyValue::String(e.edge_type.clone()))); }
-                    if property == "id" { return Ok(Some(PropertyValue::String(e.id.to_string()))); }
-                    return Ok(e.properties.get(property).cloned());
+                    return Ok(crate::query::nql::reserved::edge_value(e, property));
                 }
                 return Ok(None);
             };
-            if property == "label" { return Ok(Some(PropertyValue::String(node.label.clone()))); }
-            if property == "id" { return Ok(Some(PropertyValue::String(node.id.to_string()))); }
-            node.properties.get(property).cloned()
+            crate::query::nql::reserved::node_value(node, property)
         }
         e if super::is_class_call(e).is_some() => {
             let Some(var) = super::is_class_call(e) else { unreachable!() };

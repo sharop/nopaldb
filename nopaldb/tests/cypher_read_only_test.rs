@@ -320,3 +320,28 @@ fn unsupported_cypher_is_an_error() {
         assert!(err.contains(says), "{cypher}: {err}");
     }
 }
+
+/// En Cypher `{id: …}` en un patrón es la propiedad; en NQL esas claves en
+/// línea son un error, así que salen como `prop(var, 'k')` en el WHERE
+/// (#495). Sin variable no hay a quién nombrar: error.
+#[tokio::test]
+async fn reserved_keys_in_a_pattern_map_read_the_property() -> Result<()> {
+    assert_eq!(
+        to_nql("MATCH (n:Cuidador {id: 'c-1', nombre: 'Ana'}) RETURN n.nombre")?,
+        "find n.nombre from (n:Cuidador {nombre: \"Ana\"}) where prop(n, 'id') = \"c-1\""
+    );
+    assert_eq!(
+        to_nql("MATCH (a)-[r:CUIDA {type: 'diurno'}]->(b) RETURN b")?,
+        "find all(b) from (a)-[r:CUIDA]->(b) where prop(r, 'type') = \"diurno\""
+    );
+    let err = to_nql("MATCH (:Cuidador {label: 'x'}) RETURN 1").expect_err("no variable").to_string();
+    assert!(err.contains("needs a variable"), "{err}");
+
+    let g = Graph::in_memory().await?;
+    g.add_node(Node::new("Cuidador").with_property("id", s("c-1")).with_property("nombre", s("Ana"))).await?;
+    g.add_node(Node::new("Cuidador").with_property("id", s("c-2")).with_property("nombre", s("Beto"))).await?;
+    let r = g.execute_cypher("MATCH (n:Cuidador {id: 'c-2'}) RETURN n.nombre").await?;
+    let names: Vec<_> = r.rows().iter().map(|row| row.values.get("n.nombre").cloned()).collect();
+    assert_eq!(names, [Some(s("Beto"))]);
+    Ok(())
+}

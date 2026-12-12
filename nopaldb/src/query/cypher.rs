@@ -281,7 +281,8 @@ impl Translator<'_> {
             }
         }
         if let Some(props) = &n.properties {
-            out.push_str(&self.property_map(props)?);
+            let var = n.variable.as_ref().map(|v| v.kind.text.as_str());
+            out.push_str(&self.property_map(props, var, crate::query::nql::reserved::NODE_RESERVED, conditions)?);
         }
         if let Some(w) = &n.where_clause {
             if n.variable.is_none() {
@@ -303,7 +304,8 @@ impl Translator<'_> {
             inner.push_str(&self.rel_types(labels)?.join("|"));
         }
         if let Some(props) = &r.properties {
-            inner.push_str(&self.property_map(props)?);
+            let var = r.variable.as_ref().map(|v| v.kind.text.as_str());
+            inner.push_str(&self.property_map(props, var, crate::query::nql::reserved::EDGE_RESERVED, conditions)?);
         }
         if let Some(w) = &r.where_clause {
             if r.variable.is_none() {
@@ -365,7 +367,18 @@ impl Translator<'_> {
     }
 
     /// `{k: literal, …}` dentro de un patrón: NQL solo admite literales.
-    fn property_map(&self, props: &Expr) -> Result<String> {
+    ///
+    /// En Cypher `{id: 'x'}` es siempre la propiedad; en NQL `id`, `label` y
+    /// `type` en línea son un error porque `n.id` es el id del nodo (#495).
+    /// Esas claves salen como `prop(var, 'k') = literal` en el WHERE, lo que
+    /// exige una variable.
+    fn property_map(
+        &self,
+        props: &Expr,
+        variable: Option<&str>,
+        reserved: &[&str],
+        conditions: &mut Vec<String>,
+    ) -> Result<String> {
         let ExprKind::Map(entries) = &props.kind else {
             return Err(self.unsupported("a property map that is not a literal map", props.span));
         };
@@ -374,7 +387,23 @@ impl Translator<'_> {
             let value = self.literal(&entry.value).ok_or_else(|| {
                 self.unsupported("a non-literal value in a pattern property map", entry.value.span)
             })?;
-            items.push(format!("{}: {value}", self.identifier(&entry.key.kind.text, entry.key.span)?));
+            let key = &entry.key.kind.text;
+            if reserved.contains(&key.as_str()) {
+                let Some(var) = variable else {
+                    return Err(NopalError::QueryParseError(format!(
+                        "Cypher: `{key}` in a pattern map needs a variable on that node or relationship \
+                         (NQL reads it as prop(var, '{key}')): `{}`",
+                        self.text(props.span)
+                    )));
+                };
+                let var = self.identifier(var, props.span)?;
+                conditions.push(format!("prop({var}, '{}') = {value}", key.replace('\'', "\\'")));
+                continue;
+            }
+            items.push(format!("{}: {value}", self.identifier(key, entry.key.span)?));
+        }
+        if items.is_empty() {
+            return Ok(String::new());
         }
         Ok(format!(" {{{}}}", items.join(", ")))
     }

@@ -64,6 +64,7 @@ La cláusula `FROM` define el "dibujo" o patrón que buscas en el grafo.
 - `(p:Persona)`: Busca nodos con la etiqueta "Persona" y llámalos `p`.
 - `(n)`: Busca cualquier nodo.
 - `(p:Persona {ciudad: "CDMX"})`: **¡Nuevo!** Busca nodos Persona que tengan la propiedad `ciudad` igual a "CDMX".
+- `id` y `label` (en una relación `id`, `type` y `edge_type`) no van en línea: `n.id` y `n.label` son el id y la etiqueta del nodo, no propiedades. Para una propiedad guardada con ese nombre, `where prop(n, 'label') = "x"` (0.11.16, [#495](https://github.com/sharop/nopaldb/issues/495)). En `add` y `upsert` sí se escriben como propiedades.
 
 ### Patrones de Relaciones
 Las relaciones conectan nodos. La dirección de la flecha importa.
@@ -162,7 +163,8 @@ Las columnas salen del `find`, iguales sea cual sea la ruta que ejecuta la consu
 
 - Una columna por proyección, en el orden del `find`.
 - El alias es el nombre. Sin alias, el nombre es el texto de la expresión: `count(*)`, `sum(n.edad)`, `degree(n)`, `n.nombre`.
-- `*` y `all(p)` se expanden: por cada variable, `p.id`, `p.label` (`r.type` en una relación) y luego las propiedades ordenadas.
+- `*` y `all(p)` se expanden: por cada variable, `p.id`, `p.label` (`r.type` en una relación) y luego las propiedades ordenadas. Una propiedad guardada llamada `id` o `label` (`id`, `type` o `edge_type` en una relación) sale en la columna `prop(p, 'label')`, nunca en `p.label` (0.11.16).
+- `prop(p, 'clave')` lee la propiedad guardada `clave` aunque se llame `id`, `label` o `type`; vale en `find`, `where`, `group by`, `order by`, `update`, `delete` y `set`, y su columna es `prop(p, 'clave')`.
 - Un literal es una columna constante: `find n.nombre, 1 as uno`.
 - Dos columnas con el mismo nombre son un error: `find n.a as x, n.b as x`.
 - Con `group by`, cada columna es una clave del grupo o un agregado: `find n.edad, count(*) … group by n.ciudad` es un error, y también un algoritmo por nodo (`pagerank(n)`): escribe `avg(pagerank(n))`. `*` y `all(p)` no se pueden usar con `group by`.
@@ -985,7 +987,7 @@ where a.flag_riesgo = true and c.flag_riesgo = true
 Recuperar perfil de usuario y sus permisos.
 ```nql
 find u.username, r.rol_nombre
-from (u:Usuario {id: "12345"}) -> [:TIENE_ROL] -> (r:Rol)
+from (u:Usuario {username: "ana"}) -> [:TIENE_ROL] -> (r:Rol)
 ```
 
 ---

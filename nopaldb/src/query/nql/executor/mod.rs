@@ -571,6 +571,14 @@ impl OutputShape {
         for row in &mut result.rows {
             row.values.retain(|k, _| keep.contains(k));
         }
+        // `prop(n, 'label')` (#495): internally a marked key, named here.
+        let public = |k: &String| crate::query::nql::reserved::public_text(k).into_owned();
+        if names.iter().any(|n| public(n) != *n) {
+            for row in &mut result.rows {
+                row.values = std::mem::take(&mut row.values).into_iter().map(|(k, v)| (public(&k), v)).collect();
+            }
+            names = names.iter().map(public).collect();
+        }
         result.columns = names;
         Ok(())
     }
@@ -1621,7 +1629,10 @@ impl<'a> Executor<'a> {
             });
         };
         let variable = cond.variable().to_string();
-        let property = cond.property().to_string();
+        // `prop(n, 'id')` es la propiedad guardada: va al índice como
+        // cualquier otra, no a la lectura por id (#495).
+        let stored = crate::query::nql::reserved::is_stored_ref(cond.property());
+        let property = crate::query::nql::reserved::stored_key(cond.property()).to_string();
         let Some(pattern) = query.from.patterns.first() else {
             return Ok(FastPathDecision::Scan { reason: "FROM sin patrones" });
         };
@@ -1638,7 +1649,14 @@ impl<'a> Executor<'a> {
         }
         // `id` no es una propiedad (no está en ningún índice): se resuelve
         // por lectura puntual, antes de mirar índices.
-        if property == "id" {
+        // `n.label` es la etiqueta del sistema: un índice sobre una propiedad
+        // guardada `label` no la responde (#495).
+        if property == "label" && !stored {
+            return Ok(FastPathDecision::Scan {
+                reason: "`label` es la etiqueta del nodo, no una propiedad indexada",
+            });
+        }
+        if property == "id" && !stored {
             let literals: Vec<&PropertyValue> = match &cond {
                 SeedCondition::Eq { value, .. } => vec![value],
                 SeedCondition::In { values, .. } => values.iter().collect(),
@@ -3834,23 +3852,11 @@ impl<'a> Executor<'a> {
                 }
 
                 if let Some(node) = binding.node_vars.get(variable) {
-                    if property.is_empty() || property == "id" {
-                        return Ok(Some(PropertyValue::String(node.id.to_string())));
-                    }
-                    if property == "label" {
-                        return Ok(Some(PropertyValue::String(node.label.clone())));
-                    }
-                    return Ok(node.properties.get(property).cloned());
+                    return Ok(crate::query::nql::reserved::node_value(node, property));
                 }
 
                 if let Some(edge) = binding.edge_vars.get(variable) {
-                    if property.is_empty() || property == "id" {
-                        return Ok(Some(PropertyValue::String(edge.id.to_string())));
-                    }
-                    if property == "type" || property == "edge_type" {
-                        return Ok(Some(PropertyValue::String(edge.edge_type.clone())));
-                    }
-                    return Ok(edge.properties.get(property).cloned());
+                    return Ok(crate::query::nql::reserved::edge_value(edge, property));
                 }
 
                 Ok(None)
@@ -4535,19 +4541,15 @@ impl<'a> Executor<'a> {
     }
 
     fn populate_row_with_node(&self, row: &mut Row, var: &str, node: &Node) {
-        for (key, value) in &node.properties {
-            row.set(format!("{}.{}", var, key), value.clone());
+        for (key, value) in crate::query::nql::reserved::node_columns(var, node) {
+            row.set(key, value);
         }
-        row.set(format!("{}.label", var), PropertyValue::String(node.label.clone()));
-        row.set(format!("{}.id", var), PropertyValue::String(node.id.to_string()));
     }
 
     fn populate_row_with_edge(&self, row: &mut Row, var: &str, edge: &Edge) {
-        for (key, value) in &edge.properties {
-            row.set(format!("{}.{}", var, key), value.clone());
+        for (key, value) in crate::query::nql::reserved::edge_columns(var, edge) {
+            row.set(key, value);
         }
-        row.set(format!("{}.type", var), PropertyValue::String(edge.edge_type.clone()));
-        row.set(format!("{}.id", var), PropertyValue::String(edge.id.to_string()));
     }
 
     fn execute_pattern_aggregations(
@@ -6143,13 +6145,7 @@ impl<'a> Executor<'a> {
                 let property = extra_col.strip_prefix(&format!("{}.", variable))
                     .unwrap_or(extra_col);
 
-                let value = if property == "label" {
-                    Some(PropertyValue::String(node.label.clone()))
-                } else if property == "id" {
-                    Some(PropertyValue::String(node.id.to_string()))
-                } else {
-                    node.properties.get(property).cloned()
-                };
+                let value = crate::query::nql::reserved::node_value(node, property);
 
                 if let Some(v) = value {
                     row.set(extra_col.clone(), v);
@@ -6236,14 +6232,9 @@ impl<'a> Executor<'a> {
 
         for node in nodes {
             let mut row = Row::new();
-            row.set(format!("{}.id", variable), PropertyValue::String(node.id.to_string()));
-            row.set(format!("{}.label", variable), PropertyValue::String(node.label.clone()));
-
-            // Add all properties
-            for (key, value) in &node.properties {
-                row.set(format!("{}.{}", variable, key), value.clone());
+            for (key, value) in crate::query::nql::reserved::node_columns(variable, &node) {
+                row.set(key, value);
             }
-
             result.add_row(row);
         }
 
@@ -6295,10 +6286,8 @@ impl<'a> Executor<'a> {
                 if let Some(var) = all_of {
                     // `all(n)`: daba la columna `expr_0` vacía (#331).
                     if variable == var {
-                        row.set(format!("{var}.id"), PropertyValue::String(node.id.to_string()));
-                        row.set(format!("{var}.label"), PropertyValue::String(node.label.clone()));
-                        for (key, value) in &node.properties {
-                            row.set(format!("{var}.{key}"), value.clone());
+                        for (key, value) in crate::query::nql::reserved::node_columns(var, &node) {
+                            row.set(key, value);
                         }
                     }
                     continue;
@@ -6311,12 +6300,8 @@ impl<'a> Executor<'a> {
                                     continue;
                                 }
 
-                                if prop == "label" {
-                                    row.set(col_name.clone(), PropertyValue::String(node.label.clone()));
-                                } else if prop == "id" || prop.is_empty() {
-                                    row.set(col_name.clone(), PropertyValue::String(node.id.to_string()));
-                                } else if let Some(value) = node.properties.get(prop) {
-                                    row.set(col_name.clone(), value.clone());
+                                if let Some(value) = crate::query::nql::reserved::node_value(&node, prop) {
+                                    row.set(col_name.clone(), value);
                                 }
                             }
                             _ => {
@@ -6693,6 +6678,14 @@ impl<'a> Executor<'a> {
         use crate::index::IndexType;
 
         let mut out = String::from("Query Execution Plan\n====================\n");
+        // `prop(n, 'label')` (#495): the decision carries the stored key
+        // (`label`), which would read as the system label here.
+        let shown_property = query
+            .filter
+            .as_ref()
+            .and_then(|f| self.extract_seed_condition(&f.condition))
+            .filter(|c| crate::query::nql::reserved::is_stored_ref(c.property()))
+            .map(|c| crate::query::nql::reserved::public_text(&format!("{}.{}", c.variable(), c.property())).into_owned());
         match decision {
             FastPathDecision::Attempt { label, property, value, index } => {
                 match index {
@@ -6703,8 +6696,9 @@ impl<'a> Executor<'a> {
                             .unwrap_or_else(|| "desconocido (sin metadata)".to_string());
                         out.push_str(&format!(
                             "Strategy: INDEX SEEK\n  Index: {name} (tipo {ty_str})\n  \
-                             Label: {label}\n  Predicate: {property} = {}\n  \
+                             Label: {label}\n  Predicate: {} = {}\n  \
                              Runtime fallback: label scan si el índice regresa vacío o falla.\n",
+                            shown_property.as_deref().unwrap_or(property),
                             value.to_display_string()
                         ));
                         // Estimaciones del planner (solo informativas): si su
@@ -6727,17 +6721,19 @@ impl<'a> Executor<'a> {
                     }
                     Some((name, ty)) => {
                         out.push_str(&format!(
-                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {property} = {}\n  \
+                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {} = {}\n  \
                              Reason: el índice {name} es de tipo {ty:?} y no sirve para igualdad \
                              (la igualdad no lo usa y recorre la etiqueta).\n",
+                            shown_property.as_deref().unwrap_or(property),
                             value.to_display_string()
                         ));
                     }
                     None => {
                         out.push_str(&format!(
-                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {property} = {}\n  \
+                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {} = {}\n  \
                              Reason: no existe índice para {label}.{property} \
                              (crear con CREATE INDEX).\n",
+                            shown_property.as_deref().unwrap_or(property),
                             value.to_display_string()
                         ));
                     }
@@ -6758,22 +6754,25 @@ impl<'a> Executor<'a> {
                         let ty_str = ty.as_ref().map(|t| format!("{t:?}")).unwrap_or_else(|| "desconocido (sin metadata)".to_string());
                         out.push_str(&format!(
                             "Strategy: INDEX SEEK (IN)\n  Index: {name} (tipo {ty_str})\n  Label: {label}\n  \
-                             Predicate: {property} IN [{} valores]\n  \
+                             Predicate: {} IN [{} valores]\n  \
                              Runtime fallback: label scan si el índice regresa vacío o falla.\n",
+                            shown_property.as_deref().unwrap_or(property),
                             values.len()
                         ));
                     }
                     Some((name, ty)) => {
                         out.push_str(&format!(
-                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {property} IN [{} valores]\n  \
+                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {} IN [{} valores]\n  \
                              Reason: el índice {name} es de tipo {ty:?} y no sirve para igualdad.\n",
+                            shown_property.as_deref().unwrap_or(property),
                             values.len()
                         ));
                     }
                     None => {
                         out.push_str(&format!(
-                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {property} IN [{} valores]\n  \
+                            "Strategy: LABEL SCAN\n  Label: {label}\n  Predicate: {} IN [{} valores]\n  \
                              Reason: no existe índice para {label}.{property} (crear con CREATE INDEX).\n",
+                            shown_property.as_deref().unwrap_or(property),
                             values.len()
                         ));
                     }
@@ -7619,14 +7618,14 @@ pub(crate) fn pushed_predicates(query: &Query, var: &str) -> PushedPredicates {
                 pushed.described.push(format!("{var}.id in [{} values]", vs.len()));
             }
             (BinaryOperator::Eq, PropKind::Plain, v) if pushable_literal(v) => {
-                pushed.eq.push((prop.clone(), v.clone()));
-                pushed.described.push(format!("{var}.{prop} = {v:?}"));
+                pushed.eq.push((crate::query::nql::reserved::stored_key(prop).to_string(), v.clone()));
+                pushed.described.push(crate::query::nql::reserved::public_text(&format!("{var}.{prop} = {v:?}")).into_owned());
             }
             (BinaryOperator::In, PropKind::Plain, PropertyValue::List(vs))
                 if !vs.is_empty() && vs.iter().all(pushable_literal) =>
             {
-                pushed.any_of.push((prop.clone(), vs.clone()));
-                pushed.described.push(format!("{var}.{prop} in [{} values]", vs.len()));
+                pushed.any_of.push((crate::query::nql::reserved::stored_key(prop).to_string(), vs.clone()));
+                pushed.described.push(crate::query::nql::reserved::public_text(&format!("{var}.{prop} in [{} values]", vs.len())).into_owned());
             }
             _ => {}
         }
