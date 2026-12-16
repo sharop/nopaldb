@@ -316,6 +316,10 @@ pub struct TraverseStream<'a> {
     target_classes: bool,
     current_source: Option<Node>,
     edge_iter: Option<std::vec::IntoIter<Edge>>,
+    /// El universo de la sentencia (#494): un origen fuera no tiene
+    /// aristas, y una arista pasa si sus dos extremos están dentro y pasa
+    /// el filtro. `None` = todo el grafo.
+    scope: Option<Arc<crate::query::nql::QueryScope>>,
 }
 
 impl<'a> TraverseStream<'a> {
@@ -337,7 +341,14 @@ impl<'a> TraverseStream<'a> {
             target_classes: false,
             current_source: None,
             edge_iter: None,
+            scope: None,
         }
+    }
+
+    /// Limita el recorrido al universo de la sentencia (#494).
+    pub(crate) fn with_scope(mut self, scope: Option<Arc<crate::query::nql::QueryScope>>) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// Configura filtros inline sobre propiedades de arista.
@@ -367,6 +378,7 @@ impl<'a> PatternMatchStream for TraverseStream<'a> {
                     && let Some(edge) = iter.next()
                 {
                     if !self.rel_types.is_empty() && !self.rel_types.contains(&edge.edge_type) { continue; }
+                    if self.scope.as_ref().is_some_and(|s| !s.admits_edge(&edge)) { continue; }
                     // Filtrar por propiedades inline de la arista, e.g. -[r:TRANS {amount: 1000}]->
                     if !self.edge_properties.is_empty()
                         && self.edge_properties.iter().any(|(k, v)| edge.properties.get(k) != Some(v))
@@ -412,6 +424,7 @@ impl<'a> PatternMatchStream for TraverseStream<'a> {
                     use crate::query::nql::parser::ast::Direction;
                     // Mismas aristas que el camino lineal (`get_edges_for_direction`).
                     let edges = match self.direction {
+                        _ if self.scope.as_ref().is_some_and(|s| !s.admits_node(&source.id)) => Vec::new(),
                         Direction::Outgoing => self.graph.get_outgoing_edges(source.id).await?,
                         Direction::Incoming => self.graph.get_incoming_edges(source.id).await?,
                         Direction::Bidirectional => {

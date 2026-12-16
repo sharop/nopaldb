@@ -266,7 +266,17 @@ class Graph:
     def migrate(src: str, dst: str, src_engine: str = "auto", dst_engine: str = "auto", profile: str = "default") -> dict[str, Any]: ...
 
     # ── Queries & transactions ──────────────────────────────────────
-    def execute_nql(self, query: str) -> "NqlResult": ...
+    # Statement universe (#494): within = [node ids], edge_ids = [edge ids],
+    # edge_where = {"key": [values]} limit a query to that part of the graph
+    # (an edge needs both ends inside). [] lets nothing through; None = no limit.
+    # Writes, searches, algorithms, ontology and embeddings raise RuntimeError.
+    def execute_nql(
+        self,
+        query: str,
+        within: Optional[list[str]] = None,
+        edge_ids: Optional[list[str]] = None,
+        edge_where: Optional[dict[str, list[Property]]] = None,
+    ) -> "NqlResult": ...
     # Read-only Cypher (MATCH … WHERE … RETURN …) translated to NQL; see docs/CYPHER.md.
     def execute_cypher(self, query: str) -> "NqlResult": ...
     @staticmethod

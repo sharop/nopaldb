@@ -1964,12 +1964,58 @@ impl Graph {
     /// # }
     /// ```
     pub async fn execute_statement(&self, nql: &str) -> Result<crate::query::nql::NqlResult> {
+        self.execute_statement_with(nql, None).await
+    }
+
+    /// [`Graph::execute_statement`] limitado a un universo (#494, desde
+    /// 0.11.16): la consulta responde lo mismo que sobre el grafo del que se
+    /// borraron los nodos fuera de `scope.within` y las aristas que no pasan
+    /// el filtro o tienen un extremo fuera. Ver
+    /// [`QueryScope`](crate::QueryScope).
+    ///
+    /// Solo consultas (`find`, y su `explain`/`profile`): una escritura o un
+    /// índice con universo es un error, como lo es una función que todavía
+    /// no lo respeta (búsquedas, algoritmos, ontología, embeddings). Un
+    /// universo sin restricción es lo mismo que `execute_statement`.
+    pub async fn execute_statement_scoped(
+        &self,
+        nql: &str,
+        scope: &crate::query::nql::QueryScope,
+    ) -> Result<crate::query::nql::NqlResult> {
+        let scope = (!scope.is_unrestricted()).then(|| std::sync::Arc::new(scope.clone()));
+        self.execute_statement_with(nql, scope).await
+    }
+
+    async fn execute_statement_with(
+        &self,
+        nql: &str,
+        scope: Option<std::sync::Arc<crate::query::nql::QueryScope>>,
+    ) -> Result<crate::query::nql::NqlResult> {
         use crate::query::nql::{parse, Executor, NqlResult};
         use crate::query::nql::parser::ast::Statement;
         use crate::query::nql::executor::result::{WriteResult, ProfileResult};
 
         let stmt = parse(nql)?;
-        let executor = Executor::new(self);
+        if scope.is_some() {
+            let query_only = match &stmt {
+                Statement::Query(_) => true,
+                Statement::Explain(inner) | Statement::Profile(inner) => matches!(**inner, Statement::Query(_)),
+                _ => false,
+            };
+            if !query_only {
+                return Err(NopalError::QueryExecutionError(format!(
+                    "a statement universe (within / edge filter) applies only to queries (find ...); \
+                     `{}` with a universe is not supported",
+                    stmt.to_string().to_lowercase()
+                )));
+            }
+        }
+        // Cada ejecutor de la sentencia (el del grafo, el del pasado con `at
+        // timestamp`) lleva el universo: el pasado conserva los ids.
+        fn scoped<'g>(graph: &'g Graph, scope: &Option<std::sync::Arc<crate::query::nql::QueryScope>>) -> Executor<'g> {
+            Executor::new(graph).with_scope(scope.clone())
+        }
+        let executor = scoped(self, &scope);
         // `add`, `update` y `upsert` que escriben una propiedad `id`/`label`
         // (o `id`/`type`/`edge_type` en una arista): un aviso por clave y
         // sentencia (ver [`reserved_keys`]).
@@ -1980,7 +2026,7 @@ impl Graph {
                 let export_clause = q.export.clone();
                 let past = self.past_graph_for(&mut q).await?;
                 let result = match &past {
-                    Some(p) => Executor::new(&p.graph).execute(q).await?,
+                    Some(p) => scoped(&p.graph, &scope).execute(q).await?,
                     None => executor.execute(q).await?,
                 };
 
@@ -2024,7 +2070,7 @@ impl Graph {
                 let plan = match *inner {
                     Statement::Query(mut q) => match self.past_graph_for(&mut q).await? {
                         Some(p) => {
-                            let plan = Executor::new(&p.graph).execute_explain(Statement::Query(q)).await?;
+                            let plan = scoped(&p.graph, &scope).execute_explain(Statement::Query(q)).await?;
                             format!("{}\n{plan}", p.explain_line())
                         }
                         None => executor.execute_explain(Statement::Query(q)).await?,
@@ -2040,7 +2086,7 @@ impl Graph {
                     let materialize_started = Instant::now();
                     let past = self.past_graph_for(&mut q).await?;
                     let materialize = materialize_started.elapsed();
-                    let past_executor = past.as_ref().map(|p| Executor::new(&p.graph));
+                    let past_executor = past.as_ref().map(|p| scoped(&p.graph, &scope));
                     let executor = past_executor.as_ref().unwrap_or(&executor);
                     let mut plan = executor
                         .execute_explain(Statement::Query(q.clone()))

@@ -960,7 +960,29 @@ impl PyGraph {
     }
 
     /// Execute any NQL statement and return a unified result.
-    fn execute_nql(&self, py: Python<'_>, query: &str) -> PyResult<PyNqlResult> {
+    ///
+    /// Statement universe (0.11.16, #494): `within` = [node ids], `edge_ids`
+    /// = [edge ids] and `edge_where` = {"key": [allowed values]} limit a
+    /// query to that part of the graph. It answers what it would answer on
+    /// the graph without the nodes outside `within` and the edges that fail
+    /// the filter or have an end outside: pattern nodes, hops, exists(...)
+    /// and path(a, b) stay inside. An empty list lets nothing through; None
+    /// (the default) = no limit. Writes and the functions that would read
+    /// outside (searches, algorithms, ontology, embeddings) raise
+    /// RuntimeError naming them.
+    #[pyo3(signature = (query, within=None, edge_ids=None, edge_where=None))]
+    fn execute_nql(
+        &self,
+        py: Python<'_>,
+        query: &str,
+        within: Option<Vec<String>>,
+        edge_ids: Option<Vec<String>>,
+        edge_where: Option<Bound<'_, PyDict>>,
+    ) -> PyResult<PyNqlResult> {
+        let scope = crate::query::nql::QueryScope {
+            within: within_from_py(within)?,
+            edge_filter: edge_filter_from_py(edge_ids, edge_where.as_ref())?,
+        };
         let graph = self.graph()?;
         let query_str = query.to_string();
         // Avisos antes de escribir (con `-W error` la escritura no ocurre).
@@ -969,7 +991,9 @@ impl PyGraph {
             super::warn_reserved(py, &crate::query::nql::reserved::reserved_writes(&statement))?;
         }
 
-        let result = crate::python::runtime::block_on(py, async move { graph.execute_statement(&query_str).await });
+        let result = crate::python::runtime::block_on(py, async move {
+            graph.execute_statement_scoped(&query_str, &scope).await
+        });
 
         to_py_result(result).map(PyNqlResult::new)
     }
@@ -981,7 +1005,7 @@ impl PyGraph {
     #[cfg(feature = "cypher")]
     fn execute_cypher(&self, py: Python<'_>, query: &str) -> PyResult<PyNqlResult> {
         let nql = Self::cypher_to_nql(query)?;
-        self.execute_nql(py, &nql)
+        self.execute_nql(py, &nql, None, None, None)
     }
 
     /// The NQL that `execute_cypher` would run, without running it.

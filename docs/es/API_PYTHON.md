@@ -186,6 +186,26 @@ paso["missing_sources"], paso["rejected_by_label"], paso["rejected_by_within"], 
 `ids_unread` no dice cuántas de esas aristas habrían pasado: saberlo
 obligaría a leerlas, que es lo que el tope evita.
 
+## Una consulta NQL dentro de un subconjunto
+
+Desde 0.11.16, `execute_nql` recibe los mismos `within`, `edge_ids` y
+`edge_where` que `neighborhood`. La consulta responde como si el grafo solo
+tuviera esos nodos y esas aristas (una arista necesita sus dos extremos en
+`within`), así que «sin acta» quiere decir «sin acta dentro de mi subconjunto»:
+
+```python
+sin_acta = graph.execute_nql(
+    "find c.nombre from (c:Coleccion) "
+    "where not exists((c)-[:CONTIENE]->(:Documento {tipo: 'Acta'}))",
+    within=mis_ids, edge_where={"fuente": ["f1"]},
+)
+```
+
+Una colección fuera de `within` no aparece. Las escrituras, las búsquedas
+(`hybrid`, `similar_to`), los algoritmos y la ontología con universo dan
+`RuntimeError` con su nombre. Detalle en
+[SEMANTICA_NQL.md § Universo de la sentencia](SEMANTICA_NQL.md#universo-de-la-sentencia).
+
 ## Qué relaciones rodean a un conjunto
 
 `probe` (0.11.16) dice qué tipos de relación tocan a un conjunto de nodos:

@@ -120,6 +120,19 @@ Lo comprueban:
 - (e) `nql_arithmetic_test::overflow_and_division_by_zero_are_named_errors`, `nql_where_candidates_test::a_search_must_be_a_root_conjunct`, `nql_unknown_functions_test::an_unknown_function_is_a_named_error_in_every_clause`, `nql_unknown_functions_test::writes_with_an_unknown_function_are_errors_and_change_nothing`, `nql_unknown_functions_test::known_functions_are_matched_without_case`, `nql_update_set_values_test::a_value_it_cannot_evaluate_is_an_error_and_writes_nothing`;
 - (f) `mvcc_stamp_model_proptest` (un patrón de nodos y uno de aristas en cada timestamp contra un modelo de fuerza bruta, también tras reabrir), `nql_at_timestamp_test::en_el_ultimo_commit_es_el_presente`, `nql_at_timestamp_test::bajo_el_horizonte_del_gc`, `nql_at_timestamp_test::bajo_el_suelo_de_una_base_adoptada`, `nql_at_timestamp_test::funciones_sin_historia_rechazadas`.
 
+## Universo de la sentencia
+
+Desde 0.11.16 ([#494](https://github.com/sharop/nopaldb/issues/494)), una consulta puede correr dentro de una parte del grafo: un conjunto de nodos (`within`) y un filtro de aristas (por ids, o por una propiedad en un conjunto de valores). Python: `execute_nql(query, within=[ids], edge_ids=[ids], edge_where={"clave": [valores]})`. Rust: `Graph::execute_statement_scoped(nql, &QueryScope { within, edge_filter })`. No es el universo de búsqueda de la sección 2, que solo acota dónde ordenan `hybrid`/`similar_to`.
+
+- La consulta responde lo que respondería sobre el grafo del que se borraron los nodos fuera de `within` y las aristas que no pasan el filtro o tienen un extremo fuera de `within`.
+- Vale para los nodos de cada patrón del `from`, con salto o sin él (un nodo fuera de `within` no aparece en ningún lado, tampoco por los caminos rápidos por id o por índice), para los saltos (uno, varios, cuantificados, varios patrones, agregados), para `exists(…)`/`not exists(…)` (`not exists` quiere decir «ninguno dentro del universo») y para `path(a, b)`/`shortestPath(a, b)` entre variables, que reciben el mismo `within` y filtro que `shortest_path`.
+- Una lista vacía no deja pasar nada; sin argumento (`None`) no se restringe. Un filtro de aristas solo oculta aristas, no nodos.
+- `explain` muestra una línea `Statement universe: N nodes; …` con el tamaño del conjunto y las condiciones de arista, sin sus valores.
+- Con `at timestamp` el universo se aplica al grafo del pasado, que conserva los ids.
+- Dan un error que nombra la parte, nunca un resultado que ignore el universo: las escrituras (`add`, `update`, `delete`, `upsert`) y las sentencias de índices; las búsquedas (`similar_to`, `hybrid` y sus scores), los algoritmos (`degree`, `pagerank`, el `shortestPath("…", "…")` con literales…), la ontología (`instanceOf`, `subClassOf` y sus formas de camino), las comunidades y los embeddings. Leen o escriben fuera del universo.
+
+Lo prueba `nql_universe_test` (un proptest contra el subgrafo con los mismos ids, en todos los caminos de ejecución; un grafo sembrado a escala; el grafo entero como universo; conjuntos vacíos; `path` contra `shortest_path_between`; los errores; `explain`; `at timestamp`).
+
 ## Claves reservadas
 
 Desde 0.11.16 ([#495](https://github.com/sharop/nopaldb/issues/495)), `id` y `label` en un nodo, e `id`, `type` y `edge_type` en una relación, significan lo mismo en toda la consulta: el id, la etiqueta y el tipo del sistema.
@@ -153,4 +166,5 @@ Todo esto da un error con nombre, nunca un resultado distinto:
 - Sembrar desde una búsqueda una cadena de más de dos saltos.
 - Patrones `OPTIONAL`.
 - `distinct` con una columna calculada (`r.p * 2`) o con `order by` de una expresión (#269).
+- Con un universo de la sentencia: las escrituras, las búsquedas, los algoritmos, la ontología, las comunidades y los embeddings (ver [Universo de la sentencia](#universo-de-la-sentencia)).
 - Con `at timestamp`: las búsquedas vectoriales y de texto completo, las comunidades guardadas y los embeddings, que no tienen historia (contrato 5f, [referencia NQL § Viaje en el tiempo](NQL_REFERENCIA.md#viaje-en-el-tiempo-at-timestamp)).

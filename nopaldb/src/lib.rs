@@ -155,7 +155,7 @@ pub use query::nql::parse_query;
 pub use query::nql::parser::ast::Query as NQLQuery;
 pub use query::nql::parser::ast::Statement as NQLStatement;
 pub use query::nql::Executor;
-pub use query::nql::{NqlResult, ProfileResult, WriteResult};
+pub use query::nql::{NqlResult, ProfileResult, QueryScope, WriteResult};
 
 // Python bindings (feature-gated)
 #[cfg(feature = "python")]

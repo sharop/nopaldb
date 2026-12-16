@@ -81,6 +81,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Vale en `find`, `where`, `group by`, `order by`, `update`, `delete` y
   `set`; su columna es `prop(n, 'clave')`, y un índice sobre la propiedad
   la sirve.
+- **Universo de la sentencia en NQL (#494).** Una consulta se puede limitar a
+  una parte del grafo: un conjunto de nodos y un filtro de aristas.
+  - **Python:** `execute_nql(query, within=None, edge_ids=None,
+    edge_where=None)`, con los mismos argumentos que `neighborhood`.
+  - **Rust:** `Graph::execute_statement_scoped(nql, &QueryScope { within,
+    edge_filter })`.
+  - **Semántica:** la consulta responde lo mismo que sobre el grafo sin los
+    nodos de fuera ni las aristas que no pasan el filtro o tienen un extremo
+    fuera. Vale para los nodos de cada patrón (con salto o sin él), los
+    saltos, `exists(…)`/`not exists(…)` y `path(a, b)`. `explain` muestra el
+    tamaño del universo.
+  - **Errores con nombre:** las escrituras, las búsquedas, los algoritmos, la
+    ontología, las comunidades y los embeddings con un universo; leerían o
+    escribirían fuera de él.
 - **Aviso al escribir una propiedad con nombre reservado (#495).** Una
   propiedad `id` o `label` en un nodo, o `id`, `type` o `edge_type` en una
   arista, deja un `log::warn!` en Rust y un `UserWarning` en Python, que sale

@@ -144,7 +144,9 @@ impl<'a> Executor<'a> {
         // 3. Sin etiquetas: todas las aristas.
         let mut others: HashMap<NodeId, bool> = HashMap::new();
         for edge in self.graph.get_all_edges().await? {
-            if !edge_matches(shape.rel, &edge) {
+            // El universo (#494): los otros dos caminos lo aplican al leer la
+            // adyacencia (`get_edges_for_direction`).
+            if !edge_matches(shape.rel, &edge) || self.scope.as_ref().is_some_and(|s| !s.admits_edge(&edge)) {
                 continue;
             }
             let pairs: &[(NodeId, NodeId)] = match dir {
