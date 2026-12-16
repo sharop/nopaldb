@@ -124,6 +124,20 @@ impl EdgeFilter {
         !self.property_in.is_empty()
     }
 
+    /// Las condiciones sin sus valores, para EXPLAIN: cuántos ids y qué
+    /// claves con cuántos valores.
+    pub(crate) fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(ids) = &self.ids {
+            parts.push(format!("{} edge ids", ids.len()));
+        }
+        for (key, values) in &self.property_in {
+            let n = values.strings.len() + values.ints.len() + values.others.len();
+            parts.push(format!("edge property `{key}` in {n} values"));
+        }
+        if parts.is_empty() { "all edges".to_string() } else { parts.join(" and ") }
+    }
+
     /// `true` si `edge` cumple todas las condiciones.
     pub fn matches(&self, edge: &Edge) -> bool {
         self.allows_id(&edge.id)

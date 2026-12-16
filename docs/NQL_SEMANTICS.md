@@ -120,6 +120,19 @@ Tested by:
 - (e) `nql_arithmetic_test::overflow_and_division_by_zero_are_named_errors`, `nql_where_candidates_test::a_search_must_be_a_root_conjunct`, `nql_unknown_functions_test::an_unknown_function_is_a_named_error_in_every_clause`, `nql_unknown_functions_test::writes_with_an_unknown_function_are_errors_and_change_nothing`, `nql_unknown_functions_test::known_functions_are_matched_without_case`, `nql_update_set_values_test::a_value_it_cannot_evaluate_is_an_error_and_writes_nothing`;
 - (f) `mvcc_stamp_model_proptest` (a node pattern and an edge pattern at every timestamp against a brute-force model, also after reopening), `nql_at_timestamp_test::en_el_ultimo_commit_es_el_presente`, `nql_at_timestamp_test::bajo_el_horizonte_del_gc`, `nql_at_timestamp_test::bajo_el_suelo_de_una_base_adoptada`, `nql_at_timestamp_test::funciones_sin_historia_rechazadas`.
 
+## Statement universe
+
+Since 0.11.16 ([#494](https://github.com/sharop/nopaldb/issues/494)), a query can run inside a part of the graph: a set of nodes (`within`) and an edge filter (by ids, or by a property in a set of values). Python: `execute_nql(query, within=[ids], edge_ids=[ids], edge_where={"key": [values]})`. Rust: `Graph::execute_statement_scoped(nql, &QueryScope { within, edge_filter })`. This is not the search universe of section 2, which only bounds where `hybrid`/`similar_to` rank.
+
+- The query answers what it would answer on the graph where the nodes outside `within`, and the edges that fail the filter or have an end outside `within`, were deleted.
+- That holds for the nodes of every pattern of the `from`, with a hop or without one (a node outside `within` appears nowhere, also through the fast paths by id or by index), for the hops (one, several, quantified, several patterns, aggregates), for `exists(…)`/`not exists(…)` (`not exists` means "none inside the universe"), and for `path(a, b)`/`shortestPath(a, b)` between variables, which get the same `within` and filter as `shortest_path`.
+- An empty list lets nothing through; no argument (`None`) does not restrict. An edge filter alone hides edges, not nodes.
+- `explain` shows a line `Statement universe: N nodes; …` with the size of the set and the edge conditions, not their values.
+- With `at timestamp` the universe applies to the past graph, which keeps the ids.
+- Errors that name the part, never a result that ignores the universe: writes (`add`, `update`, `delete`, `upsert`) and index statements; searches (`similar_to`, `hybrid` and their scores), algorithms (`degree`, `pagerank`, the literal `shortestPath("…", "…")`…), the ontology (`instanceOf`, `subClassOf` and their path forms), communities and embeddings. They read or write outside the universe.
+
+Tested by `nql_universe_test` (a proptest against the subgraph with the same ids, over every execution path; a seeded graph at scale; the whole graph as universe; empty sets; `path` against `shortest_path_between`; the errors; `explain`; `at timestamp`).
+
 ## Reserved keys
 
 Since 0.11.16 ([#495](https://github.com/sharop/nopaldb/issues/495)), `id` and `label` on a node, and `id`, `type` and `edge_type` on a relationship, mean the same thing in every clause: the system's id, label and type.
@@ -154,4 +167,5 @@ These are named errors, never a different result:
 - Seeding a chain longer than two hops from a search.
 - `OPTIONAL` patterns.
 - `distinct` with a computed column (`r.p * 2`) or with `order by` an expression (#269).
+- With a statement universe: writes, searches, algorithms, the ontology, communities and embeddings (see [Statement universe](#statement-universe)).
 - With `at timestamp`: vector and full-text searches, saved communities and embeddings, which have no history (contract 5f, [NQL reference § Time travel](en/NQL_REFERENCE.md#time-travel-at-timestamp)).

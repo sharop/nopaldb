@@ -51,6 +51,12 @@ context = render(chunks, ctx["nodes"], ctx["edges"])
   filtered subgraph. An empty list lets nothing through. `shortest_path`
   takes the same `edge_ids`/`edge_where` and also `within`, endpoints
   included.
+- **A query inside a subset (0.11.16):** `execute_nql(query, within=ids,
+  edge_where={"source": ["s1"]})` runs an NQL query as if the graph had only
+  those nodes and edges, so `not exists((c)-[:CONTAINS]->(:Doc {kind: 'x'}))`
+  means "none inside my subset". Searches and algorithms are not covered yet
+  and raise an error that names them (docs/NQL_SEMANTICS.md § Statement
+  universe).
 - **One step at a time (0.11.16):** `run_step(ids, edge_types)` walks one
   hop and reports what it did not walk. Each traversed edge comes as
   `{"source", "target", "edge"}`, the distinct targets are the `ids` of the

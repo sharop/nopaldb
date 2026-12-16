@@ -839,6 +839,10 @@ pub struct Executor<'a> {
     /// la búsqueda (`apply_pattern_universe`).
     #[cfg(feature = "embeddings-index")]
     pattern_universe: Mutex<Option<(String, HashSet<NodeId>)>>,
+    /// El universo de la sentencia (#494): qué nodos y aristas puede ver.
+    /// `None` = todo el grafo. No confundir con `pattern_universe` (#384),
+    /// que es interno de la búsqueda con varios patrones.
+    scope: Option<std::sync::Arc<crate::query::nql::QueryScope>>,
 }
 
 /// Lo que la búsqueda del WHERE sabe de un candidato (#228). `score` es lo
@@ -1054,6 +1058,29 @@ impl<'a> Executor<'a> {
             #[cfg(feature = "embeddings-index")]
             pattern_universe: Mutex::new(None),
             class_rule: std::sync::RwLock::new(ClassRule::default()),
+            scope: None,
+        }
+    }
+
+    /// El mismo ejecutor, limitado al universo `scope` (#494; ver
+    /// [`QueryScope`](crate::query::nql::QueryScope)). Un universo sin
+    /// restricción deja el ejecutor como estaba.
+    pub fn with_scope(mut self, scope: Option<std::sync::Arc<crate::query::nql::QueryScope>>) -> Self {
+        self.scope = scope.filter(|s| !s.is_unrestricted());
+        self
+    }
+
+    /// Si el nodo `id` está en el universo de la sentencia.
+    fn scope_admits_node(&self, id: &NodeId) -> bool {
+        self.scope.as_ref().is_none_or(|s| s.admits_node(id))
+    }
+
+    /// Envuelve una fuente de nodos para que solo deje pasar los del
+    /// universo. Sin universo la devuelve tal cual.
+    fn scoped_nodes(&self, stream: Box<dyn operators::NodeStream + 'a>) -> Box<dyn operators::NodeStream + 'a> {
+        match self.scope.clone() {
+            None => stream,
+            Some(scope) => Box::new(operators::FilterNodesStream::new(stream, move |n| Ok(scope.admits_node(&n.id)))),
         }
     }
 
@@ -1068,6 +1095,9 @@ impl<'a> Executor<'a> {
         // The schema rules are checked on the projection as written, before
         // computed columns are split into their leaves.
         crate::query::nql::validator::check_result_schema(&query)?;
+        if self.scope.is_some() {
+            crate::query::nql::scope::check_scoped_query(&query)?;
+        }
         let mut shape = OutputShape::of(&query);
         let query = split_computed(query, &mut shape)?;
         let mut result = self.execute_inner(query).await?;
@@ -1569,7 +1599,7 @@ impl<'a> Executor<'a> {
                             move |node| Ok(props.iter().all(|(k, v)| node.properties.get(k) == Some(v))),
                         ));
                     }
-                    Ok(stream)
+                    Ok(self.scoped_nodes(stream))
                 }
                 PatternElement::Relationship(_) => {
                      Err(NopalError::QueryExecutionError("Pattern cannot start with relationship".into()))
@@ -1711,6 +1741,16 @@ impl<'a> Executor<'a> {
     /// chunks pasaba de segundos a milisegundos. El WHERE se sigue evaluando
     /// sobre cada match, así que sembrar no cambia el resultado.
     async fn seeded_source_stream(
+        &self,
+        query: &Query,
+        source_pattern: &NodePattern,
+    ) -> Result<Box<dyn operators::NodeStream + 'a>> {
+        // El universo (#494) filtra cualquier fuente: semillas por id, scan.
+        let stream = self.unscoped_source_stream(query, source_pattern).await?;
+        Ok(self.scoped_nodes(stream))
+    }
+
+    async fn unscoped_source_stream(
         &self,
         query: &Query,
         source_pattern: &NodePattern,
@@ -1859,6 +1899,8 @@ impl<'a> Executor<'a> {
             let rule = self.class_rule();
             nodes.retain(|n| rule.admits_pattern(pattern, n));
         }
+        // Los caminos rápidos (id, índice) también quedan en el universo.
+        nodes.retain(|n| self.scope_admits_node(&n.id));
         let root_variable = query.from.patterns.first()
             .and_then(|p| p.elements.first())
             .and_then(|e| match e {
@@ -1978,7 +2020,8 @@ impl<'a> Executor<'a> {
             )
             .with_edge_properties(rel_pattern.properties.clone())
             .with_direction(rel_pattern.direction.clone())
-            .with_target_classes(self.class_rule().includes(target_pattern.variable.as_deref())),
+            .with_target_classes(self.class_rule().includes(target_pattern.variable.as_deref()))
+            .with_scope(self.scope.clone()),
         );
 
         // 3. Resolve pattern variables (with fallback inference for parser edge cases).
@@ -2868,7 +2911,18 @@ impl<'a> Executor<'a> {
                 let value = match found.get(&(i, a, b)) {
                     Some(v) => v.clone(),
                     None => {
-                        let path = self.graph.shortest_path_between(a, b, &call.opts).await?;
+                        let path = match &self.scope {
+                            None => self.graph.shortest_path_between(a, b, &call.opts).await?,
+                            Some(scope) => {
+                                // El universo (#494) se suma a las opciones
+                                // del `path(…)`: los extremos y cada salto
+                                // quedan dentro.
+                                let mut opts = call.opts.clone();
+                                opts.within = scope.within.clone();
+                                opts.edge_filter = scope.edge_filter.clone();
+                                self.graph.shortest_path_between(a, b, &opts).await?
+                            }
+                        };
                         let v = if call.distance {
                             PropertyValue::Float(path.map_or(-1.0, |p| p.len() as f64))
                         } else {
@@ -3786,16 +3840,25 @@ impl<'a> Executor<'a> {
         node_id: uuid::Uuid,
         direction: &Direction,
     ) -> Result<Vec<Edge>> {
-        match direction {
-            Direction::Outgoing => self.graph.get_outgoing_edges(node_id).await,
-            Direction::Incoming => self.graph.get_incoming_edges(node_id).await,
+        // Fuera del universo (#494) un nodo no tiene aristas, y una arista
+        // solo está dentro si sus dos extremos lo están y pasa el filtro.
+        if !self.scope_admits_node(&node_id) {
+            return Ok(Vec::new());
+        }
+        let mut edges = match direction {
+            Direction::Outgoing => self.graph.get_outgoing_edges(node_id).await?,
+            Direction::Incoming => self.graph.get_incoming_edges(node_id).await?,
             Direction::Bidirectional => {
                 let mut outgoing = self.graph.get_outgoing_edges(node_id).await?;
                 let mut incoming = self.graph.get_incoming_edges(node_id).await?;
                 outgoing.append(&mut incoming);
-                Ok(outgoing)
+                outgoing
             }
+        };
+        if let Some(scope) = &self.scope {
+            edges.retain(|e| scope.admits_edge(e));
         }
+        Ok(edges)
     }
 
     fn node_matches_pattern(
@@ -3803,6 +3866,9 @@ impl<'a> Executor<'a> {
         node: &Node,
         pattern: &crate::query::nql::parser::ast::NodePattern,
     ) -> bool {
+        if !self.scope_admits_node(&node.id) {
+            return false;
+        }
         if let Some(label) = &pattern.label
             && node.label != *label {
                 return false;
@@ -6474,8 +6540,15 @@ impl<'a> Executor<'a> {
                 crate::query::nql::validator::check_known_functions(
                     crate::query::nql::validator::query_expressions(&query),
                 )?;
+                if self.scope.is_some() {
+                    crate::query::nql::scope::check_scoped_query(&query)?;
+                }
                 let decision = self.index_fast_path_decision(&query).await?;
                 let mut explanation = self.render_decision_plan(&query, &decision).await?;
+                if let Some(scope) = &self.scope {
+                    explanation.push('\n');
+                    explanation.push_str(&scope.describe());
+                }
                 if self.query_uses_function(&query, &["community", "community_fast"]) {
                     explanation.push_str(
                         "\nCost note: community() requires global community partition computation (LIMIT applies after aggregation).",
