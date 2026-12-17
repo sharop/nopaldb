@@ -194,6 +194,15 @@ const SCOPED_FUNCTIONS: &[&str] = &[
     "similar_to", "hybrid", "score", "rank", "text_score", "vector_score", "has_embedding",
 ];
 
+/// Lo que el texto de la VM de caminos (`init`/`gather`/`return`) puede
+/// llamar con universo: solo lo de la primera entrega. Los algoritmos y las
+/// búsquedas se calculan sobre el universo en el ejecutor de NQL, no dentro
+/// de la VM; con universo, nombrarlos ahí sigue siendo error.
+const VM_SCOPED_FUNCTIONS: &[&str] = &[
+    "count", "sum", "avg", "min", "max", "distinct", "all", "is_class", "path", "path_sum", "path_min",
+    "path_max", "path_avg", "path_eval",
+];
+
 fn respects_scope(expr: &Expression) -> bool {
     match expr {
         Expression::FunctionCall { name, .. } => SCOPED_FUNCTIONS.contains(&name.as_str()) || expr.is_path_call(),
@@ -233,7 +242,7 @@ pub(crate) fn check_scoped_query(query: &Query) -> Result<()> {
         'texts: for text in texts {
             let lower = text.to_lowercase();
             for f in crate::query::nql::parser::ast::NQL_FUNCTIONS {
-                if SCOPED_FUNCTIONS.contains(f) {
+                if VM_SCOPED_FUNCTIONS.contains(f) {
                     continue;
                 }
                 let f_lower = f.to_lowercase();
@@ -288,6 +297,12 @@ mod tests {
         for (bad, name) in [
             ("find a from (a:X) where instanceOf(a, 'Y')", "instanceOf"),
             ("find a from (a) where in_community(a, 'x')", "in_community"),
+            // In the path VM's text an algorithm is still an error: the VM
+            // does not compute it over the universe.
+            (
+                "find n.id, path_eval(\"s\") from (a)-[:R]->{1,2}(n) init \"s = 0\" gather \"s = s + degree(target)\"",
+                "degree",
+            ),
             ("find shortestPath('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002') from (a)", "shortestPath"),
         ] {
             let err = check_scoped_query(&query(bad)).unwrap_err().to_string();

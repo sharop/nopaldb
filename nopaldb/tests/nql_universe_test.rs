@@ -697,3 +697,47 @@ async fn explain_says_the_search_ranks_inside_the_universe() {
     let Ok(NqlResult::Explain(plan)) = graph.execute_statement_scoped(q, &scope).await else { panic!("not an explain") };
     assert!(plan.contains("Search: top-k computed inside the universe's nodes"), "{plan}");
 }
+
+/// Criterion 6 for the algorithms: the whole graph as universe gives what no
+/// universe gives. Without a universe the communities come from the cache;
+/// with one, from the view: both must agree.
+#[cfg(feature = "algorithms")]
+#[tokio::test]
+async fn the_whole_graph_as_universe_changes_no_algorithm() {
+    let mut x: u64 = 0xD1B5_4A32_D192_ED03;
+    let mut next = move |m: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % m as u64) as usize
+    };
+    let n = 120;
+    let nodes: Vec<(bool, bool, i64)> = (0..n).map(|_| (next(4) == 0, next(2) == 0, next(3) as i64)).collect();
+    let edges: Vec<(usize, usize, usize, usize)> =
+        (0..3 * n).map(|_| (next(n), next(n), next(TYPES.len()), next(SOURCES.len()))).collect();
+    let built = build(&Spec { nodes, edges }).await;
+    let everything = QueryScope {
+        within: Some(CandidateSet::ids(built.nodes.iter().map(|n| n.id))),
+        edge_filter: Some(EdgeFilter::property_in("fuente", SOURCES.map(s))),
+    };
+    for q in MEASURES {
+        let plain = by_id(built.graph.execute_statement(q).await.unwrap());
+        let scoped = by_id(built.graph.execute_statement_scoped(q, &everything).await.unwrap());
+        assert_eq!(plain.keys().collect::<Vec<_>>(), scoped.keys().collect::<Vec<_>>(), "{q}");
+        for (id, p) in &plain {
+            match (scoped[id], p) {
+                (Some(g), Some(w)) => assert!((g - w).abs() < 1e-9, "{q} {id}: {g} vs {w}"),
+                (g, w) => assert_eq!(g, *w, "{q} {id}"),
+            }
+        }
+    }
+    for q in PARTITIONS {
+        let plain = partition(&by_id(built.graph.execute_statement(q).await.unwrap()));
+        let scoped = partition(&by_id(built.graph.execute_statement_scoped(q, &everything).await.unwrap()));
+        assert_eq!(plain, scoped, "{q}");
+    }
+    for q in ALGORITHM_ROWS {
+        let plain = rows(built.graph.execute_statement(q).await.unwrap());
+        assert_eq!(rows(built.graph.execute_statement_scoped(q, &everything).await.unwrap()), plain, "{q}");
+    }
+}
