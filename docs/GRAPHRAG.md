@@ -54,9 +54,10 @@ context = render(chunks, ctx["nodes"], ctx["edges"])
 - **A query inside a subset (0.11.16):** `execute_nql(query, within=ids,
   edge_where={"source": ["s1"]})` runs an NQL query as if the graph had only
   those nodes and edges, so `not exists((c)-[:CONTAINS]->(:Doc {kind: 'x'}))`
-  means "none inside my subset". Searches and algorithms are not covered yet
-  and raise an error that names them (docs/NQL_SEMANTICS.md § Statement
-  universe).
+  means "none inside my subset". Since 0.11.17 algorithms run on the subset
+  and `hybrid`/`similar_to` rank inside it; what is not covered yet (the
+  ontology, `in_community`, `knn_nodes`, writes) raises an error that names
+  it (docs/NQL_SEMANTICS.md § Statement universe).
 - **One step at a time (0.11.16):** `run_step(ids, edge_types)` walks one
   hop and reports what it did not walk. Each traversed edge comes as
   `{"source", "target", "edge"}`, the distinct targets are the `ids` of the

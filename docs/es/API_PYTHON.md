@@ -201,9 +201,11 @@ sin_acta = graph.execute_nql(
 )
 ```
 
-Una colección fuera de `within` no aparece. Las escrituras, las búsquedas
-(`hybrid`, `similar_to`), los algoritmos y la ontología con universo dan
-`RuntimeError` con su nombre. Detalle en
+Una colección fuera de `within` no aparece. Desde 0.11.17 los algoritmos
+(`degree`, `pagerank`, `community`…) corren sobre el universo y las búsquedas
+(`hybrid`, `similar_to`) ordenan dentro de él. Las escrituras, la ontología,
+`in_community` y `knn_nodes` con universo dan `RuntimeError` con su nombre.
+Detalle en
 [SEMANTICA_NQL.md § Universo de la sentencia](SEMANTICA_NQL.md#universo-de-la-sentencia).
 
 ## Qué relaciones rodean a un conjunto

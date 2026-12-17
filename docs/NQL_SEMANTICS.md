@@ -129,9 +129,12 @@ Since 0.11.16 ([#494](https://github.com/sharop/nopaldb/issues/494)), a query ca
 - An empty list lets nothing through; no argument (`None`) does not restrict. An edge filter alone hides edges, not nodes.
 - `explain` shows a line `Statement universe: N nodes; …` with the size of the set and the edge conditions, not their values.
 - With `at timestamp` the universe applies to the past graph, which keeps the ids.
-- Errors that name the part, never a result that ignores the universe: writes (`add`, `update`, `delete`, `upsert`) and index statements; searches (`similar_to`, `hybrid` and their scores), algorithms (`degree`, `pagerank`, the literal `shortestPath("…", "…")`…), the ontology (`instanceOf`, `subClassOf` and their path forms), communities and embeddings. They read or write outside the universe.
+- Since 0.11.17, the **algorithms** run on the universe, not on the whole graph: `degree`, `pagerank`, `betweenness`, `clustering`, `community`, `community_fast`, `leiden`, `constraint` and `effective_size`, in the projection, the `where`, a hop and an aggregate. Each gives what it gives on the subgraph. The cached community partitions belong to the whole graph, so a query with a universe neither reads nor writes them.
+- Since 0.11.17, **`similar_to` and `hybrid`** compute their top-k inside `within`, so `k` is filled from the universe; `score`, `rank`, `text_score` and `vector_score` come from that search, and `has_embedding` reads only its node. A reference node given by name outside `within` is not found. `similar_to` gives what it gives on the subgraph. `hybrid` is the exception to "as on the subgraph": its BM25 uses the statistics of the whole full-text index, so it gives what `search_hybrid` gives with `candidates = within`, and `text_score` (sometimes the order) differs from a graph that has only those documents. An edge filter does not change a search, which ranks nodes.
+- `explain` adds `Algorithms: computed over the statement universe` and `Search: top-k computed inside the universe's nodes` when they apply.
+- Errors that name the part, never a result that ignores the universe: writes (`add`, `update`, `delete`, `upsert`) and index statements; `in_community`, `knn_nodes`, `embedding_similarity`, the literal `shortestPath("…", "…")`, the ontology (`instanceOf`, `subClassOf` and their path forms) and the embedding functions of paths and patterns. They read or write outside the universe.
 
-Tested by `nql_universe_test` (a proptest against the subgraph with the same ids, over every execution path; a seeded graph at scale; the whole graph as universe; empty sets; `path` against `shortest_path_between`; the errors; `explain`; `at timestamp`).
+Tested by `nql_universe_test` (a proptest against the subgraph with the same ids, over every execution path; a seeded graph at scale; the whole graph as universe; empty sets; `path` against `shortest_path_between`; the errors; `explain`; `at timestamp`; since 0.11.17 each algorithm against the subgraph, communities as partitions, in a proptest and at scale; the community cache; `similar_to` against the subgraph with `k` filled; `hybrid` against `search_hybrid` with `candidates`; a reference node outside; a search with another pattern).
 
 ## Reserved keys
 
@@ -167,5 +170,5 @@ These are named errors, never a different result:
 - Seeding a chain longer than two hops from a search.
 - `OPTIONAL` patterns.
 - `distinct` with a computed column (`r.p * 2`) or with `order by` an expression (#269).
-- With a statement universe: writes, searches, algorithms, the ontology, communities and embeddings (see [Statement universe](#statement-universe)).
+- With a statement universe: writes, `in_community`, `knn_nodes`, `embedding_similarity`, the ontology and the embedding functions of paths (see [Statement universe](#statement-universe)).
 - With `at timestamp`: vector and full-text searches, saved communities and embeddings, which have no history (contract 5f, [NQL reference § Time travel](en/NQL_REFERENCE.md#time-travel-at-timestamp)).

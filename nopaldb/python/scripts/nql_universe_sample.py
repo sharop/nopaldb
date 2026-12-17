@@ -5,9 +5,10 @@
 una consulta como si el grafo solo tuviera esos nodos y esas aristas: una
 arista necesita sus dos extremos en `within` y pasar el filtro. Así, en un
 `not exists(...)`, «sin acta» quiere decir «sin acta dentro de mi
-subconjunto», y una colección fuera del subconjunto no aparece. Las
-escrituras, búsquedas y algoritmos con universo dan RuntimeError con su
-nombre. Datos ficticios. Se ejecuta en CI (job python-stubs) tras
+subconjunto», y una colección fuera del subconjunto no aparece. Desde
+0.11.17 los algoritmos corren sobre el universo. Las escrituras, la ontología
+e `in_community` con universo dan RuntimeError con su nombre. Datos
+ficticios. Se ejecuta en CI (job python-stubs) tras
 `maturin develop`.
 """
 
@@ -57,9 +58,17 @@ with tempfile.TemporaryDirectory() as tmp:
     plan = g.execute_nql("explain " + SIN_ACTA, within=[norte, nota]).explain
     assert plan is not None and "Statement universe: 2 nodes" in plan, plan
 
+    # Los algoritmos corren sobre el universo (0.11.17): sin la arista de f1
+    # hacia el acta, "norte" tiene grado 1.
+    grados = g.execute_nql(
+        "find c.nombre, degree(c) as grado from (c:Coleccion)",
+        within=[norte, sur, nota],
+    )
+    assert sorted((r["c.nombre"], r["grado"]) for r in grados) == [("norte", 1.0), ("sur", 1.0)]
+
     # Lo que todavía no respeta el universo es un error con nombre.
     for q, nombre in [
-        ("find c.nombre from (c:Coleccion) where degree(c) > 0", "degree"),
+        ("find c.nombre from (c:Coleccion) where in_community(c, 'k')", "in_community"),
         ("add (c:Coleccion {nombre: 'este'})", "add"),
     ]:
         try:

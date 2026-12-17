@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use crate::error::{NopalError, Result};
 use crate::query::nql::executor::result::{QueryResult, Row};
 use crate::query::nql::parser::ast::{Expression, GroupByClause, Projection, Query};
+use crate::query::nql::QueryScope;
 use crate::types::{Node, PropertyValue};
 #[cfg(feature = "algorithms")]
 use crate::graph::Direction;
@@ -51,8 +52,9 @@ pub async fn precompute_for_query(
     graph: &Graph,
     nodes: &[Node],
     query: &Query,
+    scope: Option<&QueryScope>,
 ) -> Result<AlgoResults> {
-    precompute_algorithms(graph, nodes, query).await
+    precompute_algorithms(graph, nodes, query, scope).await
 }
 
 #[cfg(not(feature = "algorithms"))]
@@ -60,6 +62,7 @@ pub async fn precompute_for_query(
     _graph: &Graph,
     _nodes: &[Node],
     _query: &Query,
+    _scope: Option<&QueryScope>,
 ) -> Result<AlgoResults> {
     Ok(AlgoResults::default())
 }
@@ -198,8 +201,9 @@ pub async fn execute_aggregations(
     nodes: Vec<Node>,
     query: &Query,
     variable: &str,
+    scope: Option<&QueryScope>,
 ) -> Result<QueryResult> {
-    let algo_results = precompute_algorithms(graph, &nodes, query).await?;
+    let algo_results = precompute_algorithms(graph, &nodes, query, scope).await?;
     #[cfg(feature = "embeddings-index")]
     let mut ctx = QueryContext::new(algo_results);
     #[cfg(not(feature = "embeddings-index"))]
@@ -740,6 +744,7 @@ async fn precompute_algorithms(
     graph: &Graph,
     nodes: &[Node],
     query: &Query,
+    scope: Option<&QueryScope>,
 ) -> Result<AlgoResults> {
     let mut results = AlgoResults::default();
 
@@ -765,48 +770,78 @@ async fn precompute_algorithms(
     }
 
     use crate::graph::view::Subgraph;
+    use crate::query::nql::scope::ScopedView;
     let subgraph = Subgraph::from_nodes(graph, nodes);
 
+    // Con universo (#494 fase 2) cada algoritmo corre sobre la vista del
+    // universo, nunca sobre el grafo entero; las cachés de comunidades, que
+    // son del grafo entero, no se leen ni se escriben.
     for name in &needed {
-        match name.as_str() {
-            "pagerank" if results.pagerank.is_none() => {
+        match (name.as_str(), scope) {
+            ("pagerank", _) if results.pagerank.is_none() => {
                 use crate::algorithms::pagerank::{PageRank, PageRankConfig};
                 let pr = PageRank::new(PageRankConfig { damping: 0.85, max_iterations: 100, tolerance: 1e-6, parallel: false });
-                results.pagerank = Some(pr.compute(graph).await?);
+                results.pagerank = Some(match scope {
+                    Some(s) => pr.compute(&ScopedView::new(graph, s)).await?,
+                    None => pr.compute(graph).await?,
+                });
             }
-            "betweenness" if results.betweenness.is_none() => {
+            ("betweenness", _) if results.betweenness.is_none() => {
                 use crate::algorithms::betweenness::{BetweennessCentrality, BetweennessConfig};
                 let bc = BetweennessCentrality::new(BetweennessConfig { normalize: true, parallel: false });
-                results.betweenness = Some(bc.compute(&subgraph).await?);
+                results.betweenness = Some(match scope {
+                    Some(s) => bc.compute(&ScopedView::new(graph, s).only(nodes)).await?,
+                    None => bc.compute(&subgraph).await?,
+                });
             }
-            "clustering" if results.clustering.is_none() => {
+            ("clustering", _) if results.clustering.is_none() => {
                 use crate::algorithms::clustering::{ClusteringCoefficient, ClusteringConfig};
                 let cc = ClusteringCoefficient::new(ClusteringConfig { weighted: false });
-                results.clustering = Some(cc.compute(&subgraph).await?);
+                results.clustering = Some(match scope {
+                    Some(s) => cc.compute(&ScopedView::new(graph, s).only(nodes)).await?,
+                    None => cc.compute(&subgraph).await?,
+                });
             }
-            "degree" if results.degree.is_none() => {
+            ("degree", _) if results.degree.is_none() => {
                 use crate::algorithms::degree::{DegreeCentrality, DegreeConfig, DegreeType};
                 let dc = DegreeCentrality::new(DegreeConfig { degree_type: DegreeType::Total, normalize: false });
-                results.degree = Some(dc.compute(graph).await?);
+                results.degree = Some(match scope {
+                    Some(s) => dc.compute(&ScopedView::new(graph, s)).await?,
+                    None => dc.compute(graph).await?,
+                });
             }
-            "community" if results.community.is_none() => {
+            ("community", Some(s)) if results.community.is_none() => {
+                use crate::algorithms::community::LouvainCommunity;
+                results.community = Some(LouvainCommunity::with_defaults().detect(&ScopedView::new(graph, s)).await?);
+            }
+            ("community", None) if results.community.is_none() => {
                 results.community = Some(get_or_compute_community_exact(graph).await?);
             }
-            "community_fast" if results.community.is_none() => {
-                results.community = Some(compute_community_fast_map(graph, nodes).await?);
+            ("community_fast", _) if results.community.is_none() => {
+                results.community = Some(compute_community_fast_map(graph, nodes, scope).await?);
             }
-            "leiden" if results.leiden.is_none() => {
+            ("leiden", _) if results.leiden.is_none() => {
                 // El validador ya exigió una sola configuración por consulta.
                 let config = leiden_config_of_query(query)?.unwrap_or_default();
-                results.leiden = Some(get_or_compute_leiden(graph, &config).await?);
+                results.leiden = Some(match scope {
+                    Some(s) => {
+                        use crate::algorithms::community::LeidenCommunity;
+                        LeidenCommunity::new(config).detect(&ScopedView::new(graph, s)).await?
+                    }
+                    None => get_or_compute_leiden(graph, &config).await?,
+                });
             }
             // Sobre el grafo entero (o el alcance de sus opciones), no sobre
             // los nodos de la consulta: la medida de un nodo depende de
-            // todos sus contactos.
-            "constraint" | "effective_size" if results.structural_holes.is_none() => {
+            // todos sus contactos. Con universo, sobre el universo.
+            ("constraint" | "effective_size", _) if results.structural_holes.is_none() => {
                 use crate::algorithms::StructuralHoles;
                 let config = structural_holes_config_of_query(query)?.unwrap_or_default();
-                results.structural_holes = Some(StructuralHoles::new(config).compute(graph).await?);
+                let holes = StructuralHoles::new(config);
+                results.structural_holes = Some(match scope {
+                    Some(s) => holes.compute(&ScopedView::new(graph, s)).await?,
+                    None => holes.compute(graph).await?,
+                });
             }
             _ => {}
         }
@@ -843,6 +878,7 @@ async fn precompute_algorithms(
     _graph: &Graph,
     _nodes: &[Node],
     _query: &Query,
+    _scope: Option<&QueryScope>,
 ) -> Result<AlgoResults> {
     Ok(AlgoResults::default())
 }
@@ -1183,6 +1219,7 @@ pub(crate) fn leiden_config_of_query(query: &Query) -> Result<Option<crate::algo
 async fn compute_community_fast_map(
     graph: &Graph,
     nodes: &[Node],
+    scope: Option<&QueryScope>,
 ) -> Result<HashMap<NodeId, usize>> {
     if nodes.is_empty() {
         return Ok(HashMap::new());
@@ -1192,7 +1229,20 @@ async fn compute_community_fast_map(
     let mut adjacency: HashMap<uuid::Uuid, Vec<uuid::Uuid>> = HashMap::new();
 
     for node in nodes {
-        let mut local = graph.neighbors(node.id, Direction::Both).await?
+        // Con universo, solo los vecinos por aristas que lo pasan (#494).
+        let neighbors = match scope {
+            Some(s) => {
+                let mut edges = graph.get_outgoing_edges(node.id).await?;
+                edges.extend(graph.get_incoming_edges(node.id).await?);
+                edges
+                    .into_iter()
+                    .filter(|e| s.admits_edge(e))
+                    .map(|e| if e.source == node.id { e.target } else { e.source })
+                    .collect()
+            }
+            None => graph.neighbors(node.id, Direction::Both).await?,
+        };
+        let mut local = neighbors
             .into_iter()
             .filter(|nid| selected_ids.contains(nid))
             .collect::<Vec<_>>();

@@ -1975,8 +1975,10 @@ impl Graph {
     ///
     /// Solo consultas (`find`, y su `explain`/`profile`): una escritura o un
     /// índice con universo es un error, como lo es una función que todavía
-    /// no lo respeta (búsquedas, algoritmos, ontología, embeddings). Un
-    /// universo sin restricción es lo mismo que `execute_statement`.
+    /// no lo respeta (ontología, `in_community`, `knn_nodes`, embeddings de
+    /// caminos). Desde 0.11.17 los algoritmos corren sobre el universo y
+    /// `similar_to`/`hybrid` ordenan dentro de él. Un universo sin
+    /// restricción es lo mismo que `execute_statement`.
     pub async fn execute_statement_scoped(
         &self,
         nql: &str,

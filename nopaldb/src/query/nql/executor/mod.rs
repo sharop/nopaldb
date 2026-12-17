@@ -1334,7 +1334,7 @@ impl<'a> Executor<'a> {
             // proyección, devolvía todos los nodos (#294).
             if let Some(post_expr) = &single_where_post_filter {
                 let all_nodes = self.graph.get_all_nodes().await?;
-                let cache = precompute_for_query(self.graph, &all_nodes, &query).await?;
+                let cache = precompute_for_query(self.graph, &all_nodes, &query, self.scope.as_deref()).await?;
                 let id_key = format!("{root_variable}.id");
                 try_retain(&mut nodes, |node| {
                     let mut row = result::Row::new();
@@ -1343,7 +1343,7 @@ impl<'a> Executor<'a> {
                 })?;
             }
 
-            let mut result = execute_aggregations(self.graph, nodes, &query, root_variable).await?;
+            let mut result = execute_aggregations(self.graph, nodes, &query, root_variable, self.scope.as_deref()).await?;
 
             self.apply_distinct_if_needed(&mut result, &query.find);
 
@@ -1518,7 +1518,7 @@ impl<'a> Executor<'a> {
         // predicates as a post-filter using the pre-computed algo cache.
         if let Some(post_expr) = &single_where_post_filter {
             let nodes_for_algo = self.graph.get_all_nodes().await?;
-            let cache = precompute_for_query(self.graph, &nodes_for_algo, &query).await?;
+            let cache = precompute_for_query(self.graph, &nodes_for_algo, &query, self.scope.as_deref()).await?;
             let target = String::new(); // single-node: no target var, but eval handles by var name
             try_retain(&mut rows, |row| {
                 eval_row_condition_with_algo(row, post_expr, root_variable, &target, &cache)
@@ -2089,7 +2089,7 @@ impl<'a> Executor<'a> {
             // referencing degree(), pagerank(), etc. resolve correctly.
             let agg_algo_cache = {
                 let all_nodes = self.graph.get_all_nodes().await?;
-                precompute_for_query(self.graph, &all_nodes, &query).await?
+                precompute_for_query(self.graph, &all_nodes, &query, self.scope.as_deref()).await?
             };
             // Los predicados con algoritmos del WHERE no corren en el stream;
             // sin aplicarlos aquí la agregación contaba también los matches
@@ -2334,7 +2334,7 @@ impl<'a> Executor<'a> {
         let need_algo_cache = !algo_projs.is_empty() || where_post_filter.is_some();
         let row_algo_cache = if need_algo_cache {
             let all_nodes = self.graph.get_all_nodes().await?;
-            Some(precompute_for_query(self.graph, &all_nodes, &query).await?)
+            Some(precompute_for_query(self.graph, &all_nodes, &query, self.scope.as_deref()).await?)
         } else {
             None
         };
@@ -6273,7 +6273,7 @@ impl<'a> Executor<'a> {
 
         //CHECK FOR AGGREGATIONS
         if has_aggregations(&query.find.projections) || query.group_by.is_some() {
-            return execute_aggregations(self.graph, nodes, query, variable).await;
+            return execute_aggregations(self.graph, nodes, query, variable, self.scope.as_deref()).await;
         }
 
         // Check if wildcard
@@ -6548,6 +6548,31 @@ impl<'a> Executor<'a> {
                 if let Some(scope) = &self.scope {
                     explanation.push('\n');
                     explanation.push_str(&scope.describe());
+                    const ALGORITHMS: &[&str] = &[
+                        "pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden",
+                        "constraint", "effective_size",
+                    ];
+                    // Todo el `where`, no solo las proyecciones: ahí van las
+                    // búsquedas y los predicados de algoritmo.
+                    let uses = |names: &[&str]| {
+                        crate::query::nql::validator::query_expressions(&query)
+                            .into_iter()
+                            .any(|e| self.expr_contains_function(e, names))
+                    };
+                    if uses(ALGORITHMS) {
+                        explanation.push_str(
+                            "\nAlgorithms: computed over the statement universe, not the whole graph; \
+                             cached community partitions are not used",
+                        );
+                    }
+                    if uses(&["similar_to", "hybrid"])
+                        && scope.within.as_ref().is_some_and(|w| !w.is_all())
+                    {
+                        explanation.push_str(
+                            "\nSearch: top-k computed inside the universe's nodes \
+                             (hybrid: BM25 statistics are the whole index's)",
+                        );
+                    }
                 }
                 if self.query_uses_function(&query, &["community", "community_fast"]) {
                     explanation.push_str(
@@ -6716,7 +6741,8 @@ impl<'a> Executor<'a> {
                 if self.query_uses_function(&query, &["constraint", "effective_size"]) {
                     explanation.push_str(
                         "\nCost note: constraint() and effective_size() (structural holes, Burt 1992) \
-                         run once over the whole graph, or the scope of their options, not over the matched nodes; \
+                         run once over the whole graph (or the statement universe), or the scope of their options, \
+                         not over the matched nodes; \
                          about the sum of degree² over the nodes. Nodes without contacts give null. \
                          Options: labels, edge_types, weight.",
                     );
@@ -7060,9 +7086,13 @@ impl<'a> Executor<'a> {
         match source {
             VectorSource::Literal(vector) => Ok(vector.clone()),
             VectorSource::RefName(ref_name) => {
-                let ref_node = self.graph.get_node_by_property("name", ref_name).await.map_err(|_| {
-                    NopalError::QueryExecutionError(format!("{what}: reference node '{ref_name}' not found"))
-                })?;
+                let not_found =
+                    || NopalError::QueryExecutionError(format!("{what}: reference node '{ref_name}' not found"));
+                let ref_node = self.graph.get_node_by_property("name", ref_name).await.map_err(|_| not_found())?;
+                // Fuera del universo, el nodo de referencia no existe (#494).
+                if !self.scope_admits_node(&ref_node.id) {
+                    return Err(not_found());
+                }
                 let embedding = self.graph.get_node_embedding(ref_node.id, model).await.map_err(|_| {
                     NopalError::QueryExecutionError(format!(
                         "{what}: reference node '{ref_name}' has no embedding for model '{model}'"
@@ -7098,6 +7128,7 @@ impl<'a> Executor<'a> {
         let mut pushed = pushed_predicates(query, &call.variable);
         self.resolve_pushed_communities(&mut pushed).await?;
         self.apply_pattern_universe(&call.variable, &mut pushed);
+        self.apply_scope_within(&mut pushed);
         let node_filter = crate::graph::hybrid::NodeFilter {
             label: label.clone(),
             eq: pushed.eq.clone(),
@@ -7151,6 +7182,19 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// Intersecta el `within` del universo de la sentencia (#494 fase 2) con
+    /// los `ids` empujados: el top-k se calcula dentro del universo y llena
+    /// `k` si el universo tiene `k` candidatos. Sin esto el stream igual
+    /// tiraría los hits de fuera, pero después del top-k: menos filas.
+    #[cfg(feature = "embeddings-index")]
+    fn apply_scope_within(&self, pushed: &mut PushedPredicates) {
+        let Some(crate::graph::CandidateSet::Ids(within)) = self.scope.as_ref().and_then(|s| s.within.as_ref()) else { return };
+        pushed.ids = Some(match pushed.ids.take() {
+            None => within.iter().copied().collect(),
+            Some(cur) => cur.into_iter().filter(|id| within.contains(id)).collect(),
+        });
+    }
+
     /// Resuelve los `in_community(...)` empujados a ids de la comunidad (o de
     /// sus vecinos por `via`) y los intersecta con los `ids` del WHERE: el
     /// universo de la búsqueda. Una clave inexistente es un error.
@@ -7191,6 +7235,7 @@ impl<'a> Executor<'a> {
         let mut pushed = pushed_predicates(query, &call.variable);
         self.resolve_pushed_communities(&mut pushed).await?;
         self.apply_pattern_universe(&call.variable, &mut pushed);
+        self.apply_scope_within(&mut pushed);
         let label = pattern_label_for(query, &call.variable);
         let filter = (label.is_some() || !pushed.eq.is_empty())
             .then(|| crate::graph::HybridFilter { label, props: pushed.eq.clone() });

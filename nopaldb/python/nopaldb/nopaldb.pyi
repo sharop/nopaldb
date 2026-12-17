@@ -269,7 +269,8 @@ class Graph:
     # Statement universe (#494): within = [node ids], edge_ids = [edge ids],
     # edge_where = {"key": [values]} limit a query to that part of the graph
     # (an edge needs both ends inside). [] lets nothing through; None = no limit.
-    # Writes, searches, algorithms, ontology and embeddings raise RuntimeError.
+    # Since 0.11.17 algorithms run on the universe and hybrid / similar_to rank
+    # inside it. Writes, ontology, in_community and knn_nodes raise RuntimeError.
     def execute_nql(
         self,
         query: str,
