@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.16] - unreleased
+## [0.11.16] - 2026-12-17
 
 ### Added
 - **Filtro de aristas en `neighborhood` y `shortest_path` (#493).** `within`
