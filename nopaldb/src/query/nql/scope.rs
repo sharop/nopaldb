@@ -12,16 +12,26 @@
 //!   [`PathOptions::within`](crate::PathOptions) (los extremos no quedan
 //!   exentos).
 //!
-//! **Qué lo respeta (primera entrega):** los nodos de cada patrón del
-//! `from`, con salto o sin él; los saltos (uno, varios, cuantificados,
-//! varios patrones, agregados); `exists(…)`/`not exists(…)` y `path(a, b)` /
-//! `shortestPath(a, b)` entre variables.
+//! **Qué lo respeta:** los nodos de cada patrón del `from`, con salto o sin
+//! él; los saltos (uno, varios, cuantificados, varios patrones, agregados);
+//! `exists(…)`/`not exists(…)` y `path(a, b)` / `shortestPath(a, b)` entre
+//! variables (primera entrega). Desde la fase 2, los algoritmos (`degree`,
+//! `pagerank`, `betweenness`, `clustering`, `community`, `community_fast`,
+//! `leiden`, `constraint`, `effective_size`) corren sobre el universo
+//! ([`ScopedView`]), y `similar_to` / `hybrid` calculan su top-k dentro de
+//! `within`.
 //!
-//! **Qué no, todavía:** las búsquedas (`similar_to`, `hybrid` y sus scores),
-//! los algoritmos, la ontología (`instanceOf`, `subClassOf`), los embeddings
-//! y las escrituras. Leen o escriben fuera del universo, así que con un
-//! universo son un error que los nombra ([`check_scoped_query`]); nunca se
-//! ignora el universo en silencio.
+//! **Una excepción a "como sobre el grafo borrado":** el BM25 de `hybrid`
+//! usa estadísticas del índice entero (frecuencia de cada término en todos
+//! los documentos). Con universo, `hybrid` da lo mismo que
+//! `search_hybrid` con `candidates = within`, no lo mismo que sobre un grafo
+//! con solo esos documentos: `text_score` y, a veces, el orden cambian.
+//!
+//! **Qué no, todavía:** `in_community`, `knn_nodes`,
+//! `embedding_similarity`, la ontología (`instanceOf`, `subClassOf`), las
+//! funciones de embeddings de caminos y las escrituras. Leen o escriben
+//! fuera del universo, así que con un universo son un error que los nombra
+//! ([`check_scoped_query`]); nunca se ignora el universo en silencio.
 //!
 //! Se descartó materializar el subgrafo y correr la consulta sobre él, como
 //! hace `at timestamp`: con solo un filtro de aristas el subgrafo es casi
@@ -79,12 +89,116 @@ impl QueryScope {
     }
 }
 
+/// El grafo visto a través de un universo: lo que leen los algoritmos de NQL
+/// cuando la sentencia tiene universo (#494 fase 2). Un algoritmo sobre esta
+/// vista da lo mismo que sobre el grafo del que se borraron los nodos y
+/// aristas de fuera.
+///
+/// Sin `only`, lee el grafo entero y filtra: el mismo orden que daría el
+/// grafo borrado (algunos algoritmos, como Louvain, dependen del orden), y el
+/// mismo costo O(grafo) que el algoritmo sin universo, que ya lee todo. Leer
+/// por id los nodos de `within` sería más barato con un conjunto chico, pero
+/// el orden dejaría de ser el del almacenamiento.
+///
+/// Con `only` (betweenness y clustering, que corren sobre los nodos de la
+/// consulta) lee esos nodos por id, como [`Subgraph`](crate::graph::view::Subgraph).
+#[cfg(feature = "algorithms")]
+pub(crate) struct ScopedView<'a> {
+    graph: &'a crate::graph::Graph,
+    scope: &'a QueryScope,
+    only: Option<std::collections::HashSet<NodeId>>,
+}
+
+#[cfg(feature = "algorithms")]
+impl<'a> ScopedView<'a> {
+    pub(crate) fn new(graph: &'a crate::graph::Graph, scope: &'a QueryScope) -> Self {
+        Self { graph, scope, only: None }
+    }
+
+    /// Además del universo, solo estos nodos.
+    pub(crate) fn only(mut self, nodes: &[crate::types::Node]) -> Self {
+        self.only = Some(nodes.iter().map(|n| n.id).filter(|id| self.scope.admits_node(id)).collect());
+        self
+    }
+
+    fn admits_node(&self, id: &NodeId) -> bool {
+        self.scope.admits_node(id) && self.only.as_ref().is_none_or(|o| o.contains(id))
+    }
+
+    fn admits_edge(&self, edge: &Edge) -> bool {
+        self.scope.admits_edge(edge) && self.admits_node(&edge.source) && self.admits_node(&edge.target)
+    }
+
+    fn only_sorted(&self) -> Option<Vec<NodeId>> {
+        self.only.as_ref().map(|o| {
+            let mut ids: Vec<NodeId> = o.iter().copied().collect();
+            ids.sort_unstable();
+            ids
+        })
+    }
+}
+
+#[cfg(feature = "algorithms")]
+impl crate::graph::view::GraphView for ScopedView<'_> {
+    async fn get_all_nodes(&self) -> Result<Vec<crate::types::Node>> {
+        let mut nodes = match self.only_sorted() {
+            Some(ids) => self.graph.get_nodes(&ids).await?.into_iter().flatten().collect(),
+            None => self.graph.get_all_nodes().await?,
+        };
+        nodes.retain(|n| self.admits_node(&n.id));
+        Ok(nodes)
+    }
+
+    async fn get_nodes_with_labels(&self, labels: &[String]) -> Result<Vec<crate::types::Node>> {
+        let mut nodes = match self.only {
+            Some(_) => self.get_all_nodes().await?,
+            None => crate::graph::view::GraphView::get_nodes_with_labels(self.graph, labels).await?,
+        };
+        nodes.retain(|n| labels.contains(&n.label) && self.admits_node(&n.id));
+        Ok(nodes)
+    }
+
+    async fn get_all_edges(&self) -> Result<Vec<Edge>> {
+        let mut edges = match self.only_sorted() {
+            Some(ids) => {
+                let mut out = Vec::new();
+                for id in ids {
+                    out.extend(self.graph.get_outgoing_edges(id).await?);
+                }
+                out
+            }
+            None => self.graph.get_all_edges().await?,
+        };
+        edges.retain(|e| self.admits_edge(e));
+        Ok(edges)
+    }
+}
+
 /// Funciones que respetan el universo: se calculan sobre las filas o sobre
 /// el camino ya ligado (que está dentro), o leen solo el nodo de la fila.
 /// `path`/`shortestPath` entre variables reciben el universo en sus
 /// opciones; `shortestPath("uuid", "uuid")` con literales es el algoritmo
 /// global y no está aquí.
+///
+/// Fase 2: los algoritmos corren sobre [`ScopedView`]; `similar_to` e
+/// `hybrid` calculan su top-k dentro de `within` (y sus scores salen de esa
+/// búsqueda). `in_community`, `knn_nodes`, `embedding_similarity`, la
+/// ontología y las funciones de embeddings de caminos siguen fuera.
 const SCOPED_FUNCTIONS: &[&str] = &[
+    "count", "sum", "avg", "min", "max", "distinct", "all", "is_class", "path", "path_sum", "path_min",
+    "path_max", "path_avg", "path_eval",
+    // Algoritmos (#494 fase 2).
+    "pagerank", "betweenness", "clustering", "degree", "community", "community_fast", "leiden", "constraint",
+    "effective_size",
+    // Búsquedas y sus scores (#494 fase 2); `has_embedding` lee solo el nodo.
+    "similar_to", "hybrid", "score", "rank", "text_score", "vector_score", "has_embedding",
+];
+
+/// Lo que el texto de la VM de caminos (`init`/`gather`/`return`) puede
+/// llamar con universo: solo lo de la primera entrega. Los algoritmos y las
+/// búsquedas se calculan sobre el universo en el ejecutor de NQL, no dentro
+/// de la VM; con universo, nombrarlos ahí sigue siendo error.
+const VM_SCOPED_FUNCTIONS: &[&str] = &[
     "count", "sum", "avg", "min", "max", "distinct", "all", "is_class", "path", "path_sum", "path_min",
     "path_max", "path_avg", "path_eval",
 ];
@@ -128,7 +242,7 @@ pub(crate) fn check_scoped_query(query: &Query) -> Result<()> {
         'texts: for text in texts {
             let lower = text.to_lowercase();
             for f in crate::query::nql::parser::ast::NQL_FUNCTIONS {
-                if SCOPED_FUNCTIONS.contains(f) {
+                if VM_SCOPED_FUNCTIONS.contains(f) {
                     continue;
                 }
                 let f_lower = f.to_lowercase();
@@ -148,7 +262,8 @@ pub(crate) fn check_scoped_query(query: &Query) -> Result<()> {
         Some(f) => Err(NopalError::SemanticError(format!(
             "{f}(...) does not respect the statement universe yet (within / edge filter): it would read \
              outside it. Supported with a universe: patterns, hops, exists(...), path(a, b) / \
-             shortestPath(a, b) and aggregations"
+             shortestPath(a, b), aggregations, graph algorithms (degree, pagerank, community, ...) \
+             and the searches similar_to / hybrid"
         ))),
         None => Ok(()),
     }
@@ -174,13 +289,20 @@ mod tests {
             "find a.id, path(a, b) from (a)-[:R]->(b)",
             "find a from (a) where not exists((a)-[:R]->(:X))",
             "find a from (a) where is_class(a)",
+            "find a from (a) where degree(a) > 1",
+            "find a.id from (a) order by pagerank(a)",
         ] {
             check_scoped_query(&query(ok)).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
         for (bad, name) in [
-            ("find a from (a) where degree(a) > 1", "degree"),
-            ("find a.id from (a) order by pagerank(a)", "pagerank"),
             ("find a from (a:X) where instanceOf(a, 'Y')", "instanceOf"),
+            ("find a from (a) where in_community(a, 'x')", "in_community"),
+            // In the path VM's text an algorithm is still an error: the VM
+            // does not compute it over the universe.
+            (
+                "find n.id, path_eval(\"s\") from (a)-[:R]->{1,2}(n) init \"s = 0\" gather \"s = s + degree(target)\"",
+                "degree",
+            ),
             ("find shortestPath('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000002') from (a)", "shortestPath"),
         ] {
             let err = check_scoped_query(&query(bad)).unwrap_err().to_string();

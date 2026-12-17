@@ -129,9 +129,12 @@ Desde 0.11.16 ([#494](https://github.com/sharop/nopaldb/issues/494)), una consul
 - Una lista vacía no deja pasar nada; sin argumento (`None`) no se restringe. Un filtro de aristas solo oculta aristas, no nodos.
 - `explain` muestra una línea `Statement universe: N nodes; …` con el tamaño del conjunto y las condiciones de arista, sin sus valores.
 - Con `at timestamp` el universo se aplica al grafo del pasado, que conserva los ids.
-- Dan un error que nombra la parte, nunca un resultado que ignore el universo: las escrituras (`add`, `update`, `delete`, `upsert`) y las sentencias de índices; las búsquedas (`similar_to`, `hybrid` y sus scores), los algoritmos (`degree`, `pagerank`, el `shortestPath("…", "…")` con literales…), la ontología (`instanceOf`, `subClassOf` y sus formas de camino), las comunidades y los embeddings. Leen o escriben fuera del universo.
+- Desde 0.11.17, los **algoritmos** corren sobre el universo, no sobre el grafo entero: `degree`, `pagerank`, `betweenness`, `clustering`, `community`, `community_fast`, `leiden`, `constraint` y `effective_size`, en la proyección, el `where`, un salto y un agregado. Cada uno da lo que da sobre el subgrafo. Las particiones de comunidades en caché son del grafo entero, así que una consulta con universo no las lee ni las escribe.
+- Desde 0.11.17, **`similar_to` e `hybrid`** calculan su top-k dentro de `within`, así que `k` se llena con el universo; `score`, `rank`, `text_score` y `vector_score` salen de esa búsqueda, y `has_embedding` lee solo su nodo. Un nodo de referencia dado por nombre fuera de `within` no se encuentra. `similar_to` da lo que da sobre el subgrafo. `hybrid` es la excepción a «como sobre el subgrafo»: su BM25 usa las estadísticas del índice full-text entero, así que da lo que da `search_hybrid` con `candidates = within`, y `text_score` (a veces el orden) difiere de un grafo que solo tiene esos documentos. Un filtro de aristas no cambia una búsqueda, que ordena nodos.
+- `explain` agrega `Algorithms: computed over the statement universe` y `Search: top-k computed inside the universe's nodes` cuando aplican.
+- Dan un error que nombra la parte, nunca un resultado que ignore el universo: las escrituras (`add`, `update`, `delete`, `upsert`) y las sentencias de índices; `in_community`, `knn_nodes`, `embedding_similarity`, el `shortestPath("…", "…")` con literales, la ontología (`instanceOf`, `subClassOf` y sus formas de camino) y las funciones de embeddings de caminos y patrones. Leen o escriben fuera del universo.
 
-Lo prueba `nql_universe_test` (un proptest contra el subgrafo con los mismos ids, en todos los caminos de ejecución; un grafo sembrado a escala; el grafo entero como universo; conjuntos vacíos; `path` contra `shortest_path_between`; los errores; `explain`; `at timestamp`).
+Lo prueba `nql_universe_test` (un proptest contra el subgrafo con los mismos ids, en todos los caminos de ejecución; un grafo sembrado a escala; el grafo entero como universo; conjuntos vacíos; `path` contra `shortest_path_between`; los errores; `explain`; `at timestamp`; desde 0.11.17 cada algoritmo contra el subgrafo, las comunidades como particiones, en un proptest y a escala; la caché de comunidades; `similar_to` contra el subgrafo con `k` lleno; `hybrid` contra `search_hybrid` con `candidates`; un nodo de referencia fuera; una búsqueda con otro patrón).
 
 ## Claves reservadas
 
@@ -166,5 +169,5 @@ Todo esto da un error con nombre, nunca un resultado distinto:
 - Sembrar desde una búsqueda una cadena de más de dos saltos.
 - Patrones `OPTIONAL`.
 - `distinct` con una columna calculada (`r.p * 2`) o con `order by` de una expresión (#269).
-- Con un universo de la sentencia: las escrituras, las búsquedas, los algoritmos, la ontología, las comunidades y los embeddings (ver [Universo de la sentencia](#universo-de-la-sentencia)).
+- Con un universo de la sentencia: las escrituras, `in_community`, `knn_nodes`, `embedding_similarity`, la ontología y las funciones de embeddings de caminos (ver [Universo de la sentencia](#universo-de-la-sentencia)).
 - Con `at timestamp`: las búsquedas vectoriales y de texto completo, las comunidades guardadas y los embeddings, que no tienen historia (contrato 5f, [referencia NQL § Viaje en el tiempo](NQL_REFERENCIA.md#viaje-en-el-tiempo-at-timestamp)).

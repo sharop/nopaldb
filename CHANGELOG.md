@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- **Algoritmos y búsquedas dentro del universo de la sentencia (#494, fase
+  2).** En 0.11.16, `execute_nql(..., within=, edge_ids=, edge_where=)`
+  rechazaba los algoritmos y las búsquedas. Ahora:
+  - **Algoritmos:** `degree`, `pagerank`, `betweenness`, `clustering`,
+    `community`, `community_fast`, `leiden`, `constraint` y
+    `effective_size` corren sobre el universo (nodos de `within` y aristas
+    que pasan el filtro con sus dos extremos dentro), en la proyección, el
+    `where`, un salto y un agregado. Dan lo mismo que sobre el grafo del que
+    se borró lo de fuera. Las particiones de comunidades en caché son del
+    grafo entero: una consulta con universo no las lee ni las escribe.
+  - **Búsquedas:** `similar_to` e `hybrid` calculan su top-k dentro de
+    `within`, así que `k` se llena con el universo (antes de este cambio, un
+    top-k del grafo entero recortado habría dado menos filas). Sus scores
+    (`score`, `rank`, `text_score`, `vector_score`) y `has_embedding` se
+    admiten con ellas. Un nodo de referencia por nombre fuera de `within` no
+    se encuentra.
+  - **Una excepción:** el BM25 de `hybrid` usa las estadísticas del índice
+    full-text entero, así que `hybrid` con universo da lo mismo que
+    `search_hybrid` con `candidates = within`, no lo mismo que un grafo con
+    solo esos documentos.
+  - **EXPLAIN** dice cuándo los algoritmos corren sobre el universo y cuándo
+    la búsqueda ordena dentro de él.
+  - Siguen siendo error con universo: las escrituras, `in_community`,
+    `knn_nodes`, `embedding_similarity`, el `shortestPath("…", "…")` con
+    literales, la ontología y las funciones de embeddings de caminos.
+
 ## [0.11.16] - 2026-12-17
 
 ### Added
