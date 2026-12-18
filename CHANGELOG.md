@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [0.11.17] - unreleased
+## [0.11.17] - 2026-12-17
 
 ### Added
 - **Algoritmos y búsquedas dentro del universo de la sentencia (#494, fase
