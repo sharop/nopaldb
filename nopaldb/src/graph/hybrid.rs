@@ -272,6 +272,80 @@ impl BranchReport {
     }
 }
 
+/// Why the vector branch stopped searching (#511).
+///
+/// It tells how to read a short vector branch. After [`VectorStop::ExactScan`]
+/// or [`VectorStop::IndexExhausted`], a short branch means there are no more
+/// allowed vectors. After [`VectorStop::EfCap`], it may only mean the walk
+/// found no more.
+#[cfg(feature = "embeddings-index")]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VectorStop {
+    /// Exact scan: every candidate was ranked, either the allowed set or the
+    /// whole index under its exact threshold. No `ef` was used.
+    ExactScan,
+    /// An approximate route returned every candidate it was asked for.
+    Filled,
+    /// [`VectorPath::HnswFiltered`]: `ef` was raised up to its cap and the
+    /// result is still short.
+    EfCap,
+    /// The walk covered the whole index and the result is still short.
+    /// [`VectorPath::LabelChecked`] ends this way when its fetch reaches the
+    /// index size. [`VectorPath::Unfiltered`] ends this way when the index
+    /// has fewer points than requested.
+    IndexExhausted,
+}
+
+/// The rounds of the [`VectorPath::LabelChecked`] attempt (#511).
+///
+/// That route raises the neighbours it asks for (×4), not `ef`. When the
+/// filter is too rare among the neighbours it gives up, and the search falls
+/// back to the allowed set. The final route then reports that set, and this
+/// report keeps the rounds the attempt spent.
+#[cfg(feature = "embeddings-index")]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LabelCheckReport {
+    /// Unfiltered KNN searches the attempt ran.
+    pub rounds: usize,
+    /// Neighbours asked for in the last round.
+    pub last_fetch: usize,
+    /// `true` if the attempt gave up and the allowed set resolved the branch.
+    pub fell_back: bool,
+}
+
+/// How the vector branch searched, and how hard (#511).
+///
+/// Before this report, the explain gave the requested `ef` whatever the
+/// route was. A caller tuning `ef` could not tell "no escalation needed"
+/// from "escalated to the cap and still short".
+#[cfg(feature = "embeddings-index")]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VectorSearchReport {
+    /// `ef_search` asked for: the query's, or the index default.
+    pub ef_requested: usize,
+    /// `ef_search` used by the last index search. It is `None` on an
+    /// exact scan, where `ef` does not apply. On
+    /// [`VectorPath::HnswFiltered`] it is the value after escalation. On
+    /// [`VectorPath::Unfiltered`] and [`VectorPath::LabelChecked`] it is at
+    /// least the neighbours asked for.
+    pub ef_effective: Option<usize>,
+    /// Index searches of the route that resolved the branch:
+    /// - the escalation attempts on [`VectorPath::HnswFiltered`];
+    /// - the fetch rounds on [`VectorPath::LabelChecked`];
+    /// - 1 otherwise.
+    pub rounds: usize,
+    /// `true` if that route returned fewer candidates than requested.
+    pub index_underfilled: bool,
+    /// Why the route stopped.
+    pub stop: VectorStop,
+    /// The [`VectorPath::LabelChecked`] attempt, if one ran. It is kept also
+    /// when the attempt fell back to the allowed set.
+    pub label_check: Option<LabelCheckReport>,
+}
+
 /// Un hit con la traza de por qué quedó donde quedó.
 ///
 /// El score RRF ordena, pero no explica: dos documentos con el mismo score
@@ -298,7 +372,11 @@ pub struct ExplainedHit {
 /// Lo produce [`Graph::search_hybrid_explain`]; `search_hybrid` es la vista
 /// reducida del MISMO cómputo, no un segundo camino — por eso el explain no
 /// puede alterar el resultado.
+///
+/// `#[non_exhaustive]` since 0.11.18 (#511): it is an output type, and new
+/// fields must not break callers.
 #[cfg(feature = "hybrid")]
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct HybridExplain {
     /// Los hits finales, ordenados como los devuelve `search_hybrid`.
@@ -311,8 +389,20 @@ pub struct HybridExplain {
     pub overfetch: usize,
     /// Candidatos pedidos por rama = `k × overfetch` (mínimo `k`).
     pub candidates: usize,
-    /// `ef_search` efectivo del índice vectorial; `None` si no hubo rama vectorial.
+    /// `ef_search` the vector index actually used. It is `None` if there was
+    /// no vector branch or the branch was an exact scan, where `ef` does not
+    /// apply.
+    ///
+    /// Until 0.11.17 it carried the requested value on every route (#511).
+    /// That value is now [`Self::ef_requested`], and the full trace is
+    /// [`Self::vector_search`].
     pub ef_search: Option<usize>,
+    /// `ef_search` asked for (the query's, or the default); `None` if there
+    /// was no vector branch.
+    pub ef_requested: Option<usize>,
+    /// How the vector branch searched: effective `ef`, rounds, stop cause
+    /// (#511). `None` if the query had no vector.
+    pub vector_search: Option<VectorSearchReport>,
     /// Índice full-text resuelto; `None` si no hubo rama de texto.
     pub text_index: Option<String>,
     /// Tamaño del conjunto permitido por el filtro; `None` = sin filtro, o
@@ -375,6 +465,41 @@ pub struct CandidateSetReport {
     pub size: Option<usize>,
 }
 
+/// What [`Graph::vector_path_checked_traced`] ran: the material for a
+/// [`VectorSearchReport`] when it resolves the branch, or for a
+/// [`LabelCheckReport`] when it falls back to the allowed set.
+#[cfg(feature = "embeddings-index")]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct LabelCheckTrace {
+    rounds: usize,
+    last_fetch: usize,
+    ef_effective: Option<usize>,
+}
+
+#[cfg(feature = "hybrid")]
+impl LabelCheckTrace {
+    fn label_check(self, fell_back: bool) -> LabelCheckReport {
+        LabelCheckReport { rounds: self.rounds, last_fetch: self.last_fetch, fell_back }
+    }
+
+    /// The report when the attempt resolved the branch with `returned` hits.
+    fn report(self, ef_requested: usize, requested: usize, returned: usize, fell_back: bool) -> VectorSearchReport {
+        let stop = match self.ef_effective {
+            None => VectorStop::ExactScan,
+            Some(_) if returned >= requested => VectorStop::Filled,
+            Some(_) => VectorStop::IndexExhausted,
+        };
+        VectorSearchReport {
+            ef_requested,
+            ef_effective: self.ef_effective,
+            rounds: self.rounds,
+            index_underfilled: returned < requested,
+            stop,
+            label_check: Some(self.label_check(fell_back)),
+        }
+    }
+}
+
 /// The two ranked branches of one hybrid search and how each was resolved,
 /// before the fusion. Ranks are 0-based.
 #[cfg(feature = "hybrid")]
@@ -392,7 +517,7 @@ struct Branches {
     vector_report: Option<BranchReport>,
     vector_path: Option<VectorPath>,
     vector_exact: Option<bool>,
-    ef_search: Option<usize>,
+    vector_search: Option<VectorSearchReport>,
 }
 
 /// RRF over the union of the two ranked branches, best `k` first:
@@ -510,7 +635,9 @@ impl Graph {
             rrf_k: q.rrf_k,
             overfetch: q.overfetch,
             candidates: b.candidates,
-            ef_search: b.ef_search,
+            ef_search: b.vector_search.and_then(|v| v.ef_effective),
+            ef_requested: b.vector_search.map(|v| v.ef_requested),
+            vector_search: b.vector_search,
             text_index: b.text_index,
             allowed_set_size: b.allowed_size,
             candidate_set: CandidateSetReport {
@@ -777,7 +904,7 @@ impl Graph {
         let mut vector_report: Option<BranchReport> = None;
         let mut vector_path_used: Option<VectorPath> = None;
         let mut vector_exact_used: Option<bool> = None;
-        let mut ef_used: Option<usize> = None;
+        let mut vector_search_used: Option<VectorSearchReport> = None;
         if let Some((vector, model)) = &q.vector {
             let index = self.get_or_build_embedding_index(model).await?;
             let ef = q.ef_search.unwrap_or(DEFAULT_EF_SEARCH);
@@ -792,23 +919,33 @@ impl Graph {
             // doble (una búsqueda de 80 cuesta menos que dos de 40 y 57).
             let try_checked = checked && !(predict && allowed.is_some());
             let first_fetch = if predict { candidates.saturating_mul(2) } else { candidates };
-            let checked_hits = if try_checked {
-                self.vector_path_checked(&index, vector, &filter, candidates, first_fetch, ef, predict)
-                    .await?
+            let label_attempt = if try_checked {
+                Some(
+                    self.vector_path_checked_traced(&index, vector, &filter, candidates, first_fetch, ef, predict)
+                        .await?,
+                )
             } else {
                 None
             };
-            let (hits, path) = match checked_hits {
-                Some(hits) => (hits, VectorPath::LabelChecked),
-                None => {
+            let (hits, path, report) = match label_attempt {
+                Some((Some(hits), trace)) => {
+                    let report = trace.report(ef, candidates, hits.len(), false);
+                    (hits, VectorPath::LabelChecked, report)
+                }
+                fell_back => {
                     // Sin filtro, conjunto del caller, o un filtro tan escaso
                     // entre los vecinos que la escalada llegó (o llegaría) al
                     // tope: el conjunto permitido es lo correcto.
                     if checked && allowed.is_none() {
                         allowed = self.allowed_set(&q.candidates, &filter, None).await?;
                     }
-                    self.vector_path(&index, vector, allowed.as_ref(), candidates, ef)
-                        .await?
+                    let (hits, path, mut report) = self
+                        .vector_path_traced(&index, vector, allowed.as_ref(), candidates, ef)
+                        .await?;
+                    if let Some((_, trace)) = fell_back {
+                        report.label_check = Some(trace.label_check(true));
+                    }
+                    (hits, path, report)
                 }
             };
             vector_report = Some(BranchReport {
@@ -817,7 +954,7 @@ impl Graph {
             });
             vector_path_used = Some(path);
             vector_exact_used = Some(path.is_exact(index.read().unwrap_or_else(|e| e.into_inner()).is_exact()));
-            ef_used = Some(ef);
+            vector_search_used = Some(report);
             for (rank, (id, dist)) in hits.into_iter().enumerate() {
                 if vector_ranks.insert(id, rank).is_none() {
                     vector_distances.insert(id, dist);
@@ -839,7 +976,7 @@ impl Graph {
             vector_report,
             vector_path: vector_path_used,
             vector_exact: vector_exact_used,
-            ef_search: ef_used,
+            vector_search: vector_search_used,
         })
     }
 
@@ -928,9 +1065,40 @@ impl Graph {
         candidates: usize,
         ef: usize,
     ) -> Result<(Vec<(NodeId, f32)>, VectorPath)> {
+        let (hits, path, _) = self.vector_path_traced(index, vector, allowed, candidates, ef).await?;
+        Ok((hits, path))
+    }
+
+    /// [`Self::vector_path`] with the report of how the index searched (#511).
+    #[cfg(feature = "embeddings-index")]
+    pub(crate) async fn vector_path_traced(
+        &self,
+        index: &super::SharedHnswIndex,
+        vector: &[f32],
+        allowed: Option<&HashSet<NodeId>>,
+        candidates: usize,
+        ef: usize,
+    ) -> Result<(Vec<(NodeId, f32)>, VectorPath, VectorSearchReport)> {
+        let report = |ef_effective: Option<usize>, rounds: usize, returned: usize, stop: VectorStop| VectorSearchReport {
+            ef_requested: ef,
+            ef_effective,
+            rounds,
+            index_underfilled: returned < candidates,
+            stop,
+            label_check: None,
+        };
         let Some(set) = allowed else {
-            let hits = index.read().unwrap_or_else(|e| e.into_inner()).search_knn_with_ef(vector, candidates, ef)?;
-            return Ok((hits, VectorPath::Unfiltered));
+            let (hits, ef_used) = index
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .search_knn_with_ef_explained(vector, candidates, ef)?;
+            let stop = match ef_used {
+                None => VectorStop::ExactScan,
+                Some(_) if hits.len() >= candidates => VectorStop::Filled,
+                Some(_) => VectorStop::IndexExhausted,
+            };
+            let report = report(ef_used, 1, hits.len(), stop);
+            return Ok((hits, VectorPath::Unfiltered, report));
         };
 
         let index_len = index.read().unwrap_or_else(|e| e.into_inner()).len();
@@ -944,18 +1112,21 @@ impl Graph {
                 .unwrap_or_else(|e| e.into_inner())
                 .vectors_for(set.iter().copied());
             let hits = rank_exact(vector, vectors.iter().map(|(id, v)| (*id, v.as_slice())), candidates);
-            return Ok((hits, VectorPath::ExactOverAllowed));
+            let report = report(None, 1, hits.len(), VectorStop::ExactScan);
+            return Ok((hits, VectorPath::ExactOverAllowed, report));
         }
 
         let outcome = index
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .search_knn_filtered_explained(vector, candidates, ef, |id| set.contains(id))?;
-        let path = match outcome.path {
-            FilteredSearchPath::Exact => VectorPath::ExactIndex,
-            FilteredSearchPath::HnswFiltered => VectorPath::HnswFiltered,
+        let (path, stop) = match outcome.path {
+            FilteredSearchPath::Exact => (VectorPath::ExactIndex, VectorStop::ExactScan),
+            FilteredSearchPath::HnswFiltered if outcome.underfilled => (VectorPath::HnswFiltered, VectorStop::EfCap),
+            FilteredSearchPath::HnswFiltered => (VectorPath::HnswFiltered, VectorStop::Filled),
         };
-        Ok((outcome.hits, path))
+        let report = report(outcome.ef_used, outcome.attempts, outcome.hits.len(), stop);
+        Ok((outcome.hits, path, report))
     }
 
     /// Vector path for a filter checked on the candidates, without building
@@ -989,14 +1160,38 @@ impl Graph {
         ef: usize,
         predict: bool,
     ) -> Result<Option<Vec<(NodeId, f32)>>> {
+        Ok(self
+            .vector_path_checked_traced(index, vector, filter, candidates, first_fetch, ef, predict)
+            .await?
+            .0)
+    }
+
+    /// [`Self::vector_path_checked`] with the rounds it ran (#511), also
+    /// when it gives up (`None`).
+    #[cfg(feature = "embeddings-index")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn vector_path_checked_traced(
+        &self,
+        index: &super::SharedHnswIndex,
+        vector: &[f32],
+        filter: &NodeFilter,
+        candidates: usize,
+        first_fetch: usize,
+        ef: usize,
+        predict: bool,
+    ) -> Result<(Option<Vec<(NodeId, f32)>>, LabelCheckTrace)> {
         let index_len = index.read().unwrap_or_else(|e| e.into_inner()).len();
         let mut passes: HashMap<NodeId, bool> = HashMap::new();
         let mut fetch = first_fetch.max(candidates).max(1).min(LABEL_CHECK_MAX_FETCH.max(candidates));
+        let mut trace = LabelCheckTrace::default();
         loop {
-            let hits = index
+            let (hits, ef_used) = index
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
-                .search_knn_with_ef(vector, fetch, ef)?;
+                .search_knn_with_ef_explained(vector, fetch, ef)?;
+            trace.rounds += 1;
+            trace.last_fetch = fetch;
+            trace.ef_effective = ef_used;
             let unknown: Vec<NodeId> = hits
                 .iter()
                 .map(|(id, _)| *id)
@@ -1012,10 +1207,10 @@ impl Graph {
                 .take(candidates)
                 .collect();
             if kept.len() >= candidates || fetch >= index_len {
-                return Ok(Some(kept));
+                return Ok((Some(kept), trace));
             }
             if fetch >= LABEL_CHECK_MAX_FETCH {
-                return Ok(None);
+                return Ok((None, trace));
             }
             if predict {
                 let needed = fetch_needed(kept.len(), examined, candidates);
@@ -1023,7 +1218,7 @@ impl Graph {
                 let small_enough_to_be_exact =
                     !kept.is_empty() && index_len > EXACT_SEARCH_THRESHOLD && implied_set <= exact_over_allowed_limit(index_len) as f64;
                 if needed > PREDICT_MAX_VECTOR_FETCH || small_enough_to_be_exact {
-                    return Ok(None);
+                    return Ok((None, trace));
                 }
             }
             fetch = next_fetch(fetch, kept.len(), examined, candidates, predict).min(LABEL_CHECK_MAX_FETCH);

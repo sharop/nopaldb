@@ -36,7 +36,7 @@ pub use candidate_set::{CandidateIds, CandidateSet};
 #[cfg(feature = "hybrid")]
 pub use hybrid::{
     BranchReport, CandidateSetReport, CandidateSource, ExplainedHit, HybridExplain, HybridFilter, HybridHit,
-    HybridQuery, TextPath, VectorPath,
+    HybridQuery, LabelCheckReport, TextPath, VectorPath, VectorSearchReport, VectorStop,
 };
 #[cfg(feature = "hybrid")]
 pub use anchors::{Anchor, AnchorCutoff, AnchorQuery, AnchorReport, DiscardReason};

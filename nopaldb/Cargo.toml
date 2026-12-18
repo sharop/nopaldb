@@ -350,6 +350,10 @@ name = "hybrid_explain_test"
 required-features = ["hybrid"]
 
 [[test]]
+name = "hybrid_explain_ef_test"
+required-features = ["hybrid"]
+
+[[test]]
 name = "hybrid_label_check_test"
 required-features = ["hybrid"]
 

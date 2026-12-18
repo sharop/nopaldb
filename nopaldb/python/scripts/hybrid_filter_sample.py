@@ -67,6 +67,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert e["vector"]["returned"] == 1 and e["vector"]["underfilled"], e["vector"]
     e = g.search_hybrid_explain(vector=[1.0, 0.0, 0.0], model="m", k=8)
     assert e["vector_path"] == "unfiltered" and e["vector_exact"] is True, e
+    # El ef reportado es el que se usó (#511): un índice chico se lee entero
+    # con un scan exacto, que no usa ef; el pedido queda en `ef_requested`.
+    assert e["ef_search"] is None and e["ef_requested"] == 100, e
+    vs = e["vector_search"]
+    assert vs["stop"] == "exact_scan" and vs["ef_effective"] is None and vs["rounds"] == 1, vs
+    assert vs["label_check"] is None, vs
+    assert g.search_hybrid_explain(text="fragmento", k=8)["vector_search"] is None
 
     # Universo explícito (#214): el fragmento del documento seleccionado está
     # detrás de 64 distractores más cercanos; pedir 32 dentro del tenant y

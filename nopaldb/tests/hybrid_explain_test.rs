@@ -186,7 +186,10 @@ async fn effective_configuration_is_reported() {
         Some("Doc_body"),
         "el índice resuelto se nombra aunque el llamador no lo eligiera"
     );
-    assert!(explain.ef_search.is_some(), "el ef_search por defecto se reporta");
+    // Índice de 4 puntos: lo lee el scan exacto, que no usa ef (#511). El ef
+    // pedido (el default) sigue visible en `ef_requested`.
+    assert_eq!(explain.ef_requested, Some(nopaldb::embeddings::DEFAULT_EF_SEARCH));
+    assert_eq!(explain.ef_search, None, "un scan exacto no usa ef");
     assert_eq!(explain.allowed_set_size, None, "sin filtro no hay conjunto permitido");
 }
 

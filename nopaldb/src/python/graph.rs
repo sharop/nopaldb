@@ -967,9 +967,12 @@ impl PyGraph {
     /// the graph without the nodes outside `within` and the edges that fail
     /// the filter or have an end outside: pattern nodes, hops, exists(...)
     /// and path(a, b) stay inside. An empty list lets nothing through; None
-    /// (the default) = no limit. Writes and the functions that would read
-    /// outside (searches, algorithms, ontology, embeddings) raise
-    /// RuntimeError naming them.
+    /// (the default) = no limit. Since 0.11.17 algorithms run on the
+    /// universe and `similar_to` / `hybrid` take their top-k inside
+    /// `within` (hybrid's BM25 statistics stay index-wide). Writes and the
+    /// functions that would still read outside (`in_community`,
+    /// `knn_nodes`, `embedding_similarity`, `shortestPath` between literal
+    /// ids, ontology) raise RuntimeError naming them.
     #[pyo3(signature = (query, within=None, edge_ids=None, edge_where=None))]
     fn execute_nql(
         &self,
@@ -2693,6 +2696,18 @@ impl PyGraph {
     ///       - `k`, `rrf_k`, `overfetch`, `candidates`: effective config.
     ///       - `ef_search`, `text_index`, `allowed_set_size`: what was
     ///         actually used — including values the caller did not pick.
+    ///         `ef_search` is the ef the vector index used: None on an exact
+    ///         scan, where ef does not apply, and the escalated value on
+    ///         "hnsw_filtered" (#511; until 0.11.17 it was the requested ef).
+    ///       - `ef_requested`: the ef asked for (the call's or the default).
+    ///       - `vector_search`: how the vector branch searched, or None
+    ///         without a vector: {ef_requested, ef_effective, rounds,
+    ///         index_underfilled, stop, label_check}. `stop` is
+    ///         "exact_scan" | "filled" | "ef_cap" | "index_exhausted"; after
+    ///         "ef_cap" a short branch may only mean the walk found no more.
+    ///         `label_check` is {rounds, last_fetch, fell_back} when the
+    ///         "label_checked" attempt ran, also if it fell back to the
+    ///         allowed set.
     ///       - `text`, `vector`: {requested, returned, underfilled} per
     ///         branch, or None if that branch did not run.
     ///       - `vector_path`: "unfiltered" | "exact_over_allowed" |
@@ -2775,6 +2790,39 @@ impl PyGraph {
         out.set_item("overfetch", e.overfetch)?;
         out.set_item("candidates", e.candidates)?;
         out.set_item("ef_search", e.ef_search)?;
+        out.set_item("ef_requested", e.ef_requested)?;
+        let vector_search = match e.vector_search {
+            None => None,
+            Some(v) => {
+                let d = PyDict::new(py);
+                d.set_item("ef_requested", v.ef_requested)?;
+                d.set_item("ef_effective", v.ef_effective)?;
+                d.set_item("rounds", v.rounds)?;
+                d.set_item("index_underfilled", v.index_underfilled)?;
+                d.set_item(
+                    "stop",
+                    match v.stop {
+                        crate::VectorStop::ExactScan => "exact_scan",
+                        crate::VectorStop::Filled => "filled",
+                        crate::VectorStop::EfCap => "ef_cap",
+                        crate::VectorStop::IndexExhausted => "index_exhausted",
+                    },
+                )?;
+                let label_check = match v.label_check {
+                    None => None,
+                    Some(l) => {
+                        let ld = PyDict::new(py);
+                        ld.set_item("rounds", l.rounds)?;
+                        ld.set_item("last_fetch", l.last_fetch)?;
+                        ld.set_item("fell_back", l.fell_back)?;
+                        Some(ld)
+                    }
+                };
+                d.set_item("label_check", label_check)?;
+                Some(d)
+            }
+        };
+        out.set_item("vector_search", vector_search)?;
         out.set_item("text_index", e.text_index.clone())?;
         out.set_item("allowed_set_size", e.allowed_set_size)?;
         let cs = PyDict::new(py);

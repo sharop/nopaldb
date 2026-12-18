@@ -766,6 +766,21 @@ impl HnswIndex {
         k: usize,
         ef_search: usize,
     ) -> Result<Vec<(NodeId, f32)>, NopalError> {
+        Ok(self.search_knn_with_ef_explained(query, k, ef_search)?.0)
+    }
+
+    /// [`Self::search_knn_with_ef`] más el `ef_search` que el recorrido usó
+    /// de verdad (#511): `None` si respondió el scan exacto (el parámetro no
+    /// aplica) y `max(ef_search, k')` por el grafo, con `k'` = `k` más los
+    /// tombstones que ocupan vecinos. Lo que la búsqueda híbrida reporta en
+    /// su explain; un valor distinto del pedido es la señal de que el ef
+    /// pedido no alcanzaba ni para `k`.
+    pub fn search_knn_with_ef_explained(
+        &self,
+        query: &[f32],
+        k: usize,
+        ef_search: usize,
+    ) -> Result<ExplainedHits, NopalError> {
         if query.len() != self.dimension {
             return Err(NopalError::custom(format!(
                 "HnswIndex({}): query dimension {} != index dimension {}",
@@ -774,16 +789,17 @@ impl HnswIndex {
         }
 
         if self.id_map.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         }
 
         if self.uses_exact_path() {
-            return Ok(self.search_exact(query, k));
+            return Ok((self.search_exact(query, k), None));
         }
         // Los tombstones siguen en el grafo y ocupan vecinos: pedir de más y
         // descartar los retirados (no están en `id_map`).
         let k_eff = self.k_with_tombstones(k);
-        let neighbors = self.inner.search(query, k_eff, ef_search.max(k_eff));
+        let ef_used = ef_search.max(k_eff);
+        let neighbors = self.inner.search(query, k_eff, ef_used);
         let mut results = Vec::with_capacity(k);
         for neighbor in neighbors {
             if let Some(&node_id) = self.id_map.get(&neighbor.d_id) {
@@ -794,7 +810,7 @@ impl HnswIndex {
             }
         }
         self.merge_orphans(query, &mut results, k, |_| true);
-        Ok(results)
+        Ok((results, Some(ef_used)))
     }
 
     /// `true` si la próxima búsqueda (`search_knn*`, filtrada o no) irá por
@@ -1088,6 +1104,10 @@ impl HnswIndex {
 
 // Backward-compatible alias
 pub type EmbeddingIndex = HnswIndex;
+
+/// Vecinos de [`HnswIndex::search_knn_with_ef_explained`] y el ef efectivo
+/// (`None` en la ruta exacta o con el índice vacío).
+pub type ExplainedHits = (Vec<(NodeId, f32)>, Option<usize>);
 
 #[cfg(test)]
 mod tests {

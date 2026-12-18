@@ -403,7 +403,8 @@ distance (0 = identical). Each is `None` when the hit did not come through
 that branch — "no score" rather than a zero that would read as "scored badly".
 
 Globally it reports the configuration that was actually **used**, including
-what you did not choose: the resolved `text_index`, the effective `ef_search`,
+what you did not choose: the resolved `text_index`, the effective `ef_search`
+(see *How hard the vector branch searched*),
 `candidates` (= `k × overfetch`), `allowed_set_size` when the filter built
 an allowed set (`None` with a label-only filter resolved as `label_checked`)
 and `candidate_set = {source, caller_size, size}`: where the universe came
@@ -430,6 +431,37 @@ Until 0.6.13, a filter over a small index was reported as `hnsw_filtered`
 although the index had scanned it exactly, and `unfiltered` was documented as
 exact at any size. A caller abstaining on a short result would read a
 definitive answer as an uncertain one; the flag closes that gap.
+
+### How hard the vector branch searched
+
+`ef_search` is the `ef` the vector index actually used, and `ef_requested`
+is the one asked for, from the call or the default. Since 0.11.18 (#511)
+`vector_search` reports the whole trace:
+
+| Key | Meaning |
+|---|---|
+| `ef_effective` | `None` on an exact scan (`exact_over_allowed`, `exact_index`, or a small index read whole), where `ef` does not apply. On `hnsw_filtered`, the value after the ×4 escalation, capped at 4096. On `unfiltered` and `label_checked`, at least the neighbours asked for. |
+| `rounds` | Index searches of the route that resolved the branch. These are the escalation attempts on `hnsw_filtered` and the fetch rounds on `label_checked`; any other route takes one. |
+| `index_underfilled` | That route returned fewer candidates than requested. |
+| `stop` | `exact_scan`, `filled`, `ef_cap` (the escalation reached its cap and the branch is still short, so a short result may only mean the walk found no more), or `index_exhausted` (the walk covered the whole index). |
+| `label_check` | `{rounds, last_fetch, fell_back}` when the `label_checked` attempt ran. It is kept when the attempt gave up and the allowed set resolved the branch: `vector_path` then names the final route. |
+
+```python
+e = g.search_hybrid_explain(vector=q, model="m", k=10, candidates=ids)
+e["vector_path"]                    # "hnsw_filtered"
+e["ef_requested"], e["ef_search"]   # 100, 4096
+e["vector_search"]["stop"]          # "ef_cap": escalated to the cap, still short
+```
+
+Until 0.11.17, `ef_search` carried the requested value on every route, so an
+exact scan reported 100 and a walk escalated to the cap reported the value it
+started from.
+
+One case to recognise: the route is chosen by the size of the allowed set,
+not by how many of its members have a vector. A large `candidates` list with
+few embedded members walks the graph and escalates to the cap (`ef_cap`),
+where an exact scan of those few would have been enough. Pass only the
+embedded ids when you know them.
 
 `search_hybrid` is the same computation with the trace dropped — it delegates
 to the explaining version rather than duplicating it, so asking for the
