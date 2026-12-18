@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **`search_hybrid_explain` reporta el `ef` que usó la rama vectorial, no el
+  pedido (#511).** `HybridExplain::ef_search` se documentaba como efectivo,
+  pero guardaba el valor de entrada en todas las rutas. Un scan exacto, que no
+  usa ef, reportaba 100. Un recorrido filtrado que escaló hasta el tope de
+  4 096 reportaba el valor del que partió.
+  - `ef_search` es ahora el ef efectivo:
+    - `None` en un scan exacto;
+    - el escalado en `hnsw_filtered`;
+    - al menos los vecinos pedidos en `unfiltered` y `label_checked`.
+  - **Nuevo `ef_requested`:** el ef pedido, de la llamada o el default.
+  - **Nuevo `vector_search`** (`VectorSearchReport`), con:
+    - `ef_effective`;
+    - `rounds`: intentos de la escalada o rondas de fetch;
+    - `index_underfilled`;
+    - `stop` (`VectorStop`): `ExactScan`, `Filled`, `EfCap` o `IndexExhausted`;
+    - `label_check` (`LabelCheckReport`): las rondas del intento
+      `label_checked`, que se conservan aunque haya caído al conjunto
+      permitido.
+  - Python expone las mismas claves en el dict de `search_hybrid_explain`.
+  - **Cambio de API:** `HybridExplain` pasa a `#[non_exhaustive]`, igual que
+    los tipos nuevos. Es un tipo de salida; quien lo construía con un literal
+    tiene que dejar de hacerlo.
+  - Fuera de alcance: el EXPLAIN de NQL (`similar_to`, `hybrid`), que es
+    texto, y `knn_nodes`, que no tiene explain.
+  - Docs: `docs/HYBRID_SEARCH.md` § *How hard the vector branch searched*.
+- El docstring de `execute_nql` en Python todavía decía que las búsquedas y
+  los algoritmos con universo dan error; desde 0.11.17 no lo dan.
+
 ## [0.11.17] - 2026-12-17
 
 ### Added

@@ -133,7 +133,7 @@ pub use graph::{CandidateIds, CandidateSet};
 #[cfg(feature = "hybrid")]
 pub use graph::{
     BranchReport, CandidateSetReport, CandidateSource, ExplainedHit, HybridExplain, HybridFilter, HybridHit,
-    HybridQuery, TextPath, VectorPath,
+    HybridQuery, LabelCheckReport, TextPath, VectorPath, VectorSearchReport, VectorStop,
 };
 #[cfg(feature = "hybrid")]
 pub use graph::{Anchor, AnchorCutoff, AnchorQuery, AnchorReport, DiscardReason};

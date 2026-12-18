@@ -425,7 +425,10 @@ class Graph:
     # `vector_exact`: si la rama vectorial tuvo recall = 1, ya resuelto por
     # camino y tamaño del índice (#218). `candidate_set` = {source,
     # caller_size, size}: de dónde salió el universo de la búsqueda (#214).
-    # Ver docs/HYBRID_SEARCH.md.
+    # `ef_search` es el ef que usó el índice (None en un scan exacto; el
+    # escalado en "hnsw_filtered"); `ef_requested`, el pedido. `vector_search`
+    # = {ef_requested, ef_effective, rounds, index_underfilled, stop,
+    # label_check} (#511). Ver docs/HYBRID_SEARCH.md.
     def search_hybrid_explain(
         self,
         text: Optional[str] = None,
