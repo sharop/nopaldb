@@ -38,6 +38,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - El docstring de `execute_nql` en Python todavía decía que las búsquedas y
   los algoritmos con universo dan error; desde 0.11.17 no lo dan.
 
+### Testing
+- **Búsqueda vectorial sobre un conjunto de candidatos a una escala en la que
+  el índice recorre su grafo HNSW (#513).** Los tests de conjuntos usaban
+  índices chicos, que siempre responden con un scan exacto. Ahora hay tests
+  con 3 000 puntos:
+  - **Ruta exacta** (conjunto ≤ `exact_over_allowed_limit`): la respuesta es
+    la fuerza bruta sobre el conjunto, en el mismo orden y con las mismas
+    distancias. Nodos fuera del conjunto puestos justo sobre la consulta
+    nunca aparecen. `similar_to` en un universo de sentencia da lo mismo.
+  - **Ruta HNSW filtrada**: todo hit está dentro del conjunto, k se llena y el
+    recall@10 sobre 20 consultas es al menos 0.8.
+  - **Borde del límite**: exacta en límite−1 y en el límite, HNSW uno más allá.
+  - **Duplicados**: en la ruta exacta los empates se rompen por `NodeId`; en la
+    HNSW la respuesta se repite sobre la misma base.
+  - **Bajas**: un nodo que sale del conjunto, o que se borra, no vuelve,
+    tampoco tras reabrir.
+  - **Híbrida con candidatos**: los rangos de la rama vectorial son los rangos
+    exactos por coseno sobre el conjunto.
+  - **Empates**: cuatro órdenes de inserción con ids fijos, más una reapertura,
+    dan la misma lista (id, distancia) en las dos rutas exactas. Con ids que
+    genera el motor solo se repiten las distancias.
+
 ## [0.11.17] - 2026-12-17
 
 ### Added
