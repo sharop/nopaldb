@@ -422,7 +422,7 @@ caller does not need the table below, which is there to say *why*:
 
 | `vector_path` | What ran | `vector_exact` |
 |---|---|---|
-| `exact_over_allowed` | small allowed set over a large index: exact cosine over just those vectors, read from the index itself (0.6.16, #224) | `True` |
+| `exact_over_allowed` | small allowed set over a large index: exact cosine over just those vectors, read from the index itself (0.6.16, #224). "Small" counts the members with a vector: a large set with few vectors also takes this path (0.11.18) | `True` |
 | `exact_index` | filter over an index of at most 1024 points: the index scans every point and applies the predicate | `True` |
 | `hnsw_filtered` | HNSW walk with the predicate applied during traversal, `ef_search` escalated up to 4096 | `False` |
 | `unfiltered` / `label_checked` | plain KNN on the index (the label checked on the candidates in rank order) | `True` while the index has at most 1024 points and reads exactly, else `False` |
