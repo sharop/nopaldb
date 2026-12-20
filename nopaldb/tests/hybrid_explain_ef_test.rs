@@ -64,11 +64,42 @@ fn vector_query(k: usize) -> HybridQuery {
     q
 }
 
-/// A caller set above the exact cutoff with only three members that have a
-/// vector. It takes the filtered HNSW walk, `ef` escalates ×4 to the cap,
-/// and the branch is still short. The explain has to say all of that.
+/// A caller set above the exact cutoff (1 710 for 5 000 points) whose
+/// members all have a vector, asked for more candidates than it has: the
+/// filtered HNSW walk cannot fill, `ef` escalates ×4 to the cap, and the
+/// branch is still short. The explain has to say all of that.
 #[tokio::test]
 async fn escalation_to_the_cap_is_reported() {
+    let lib = library(0).await;
+    let mut q = vector_query(500);
+    q.candidates = CandidateSet::ids(lib.docs[..1_800].iter().copied());
+
+    let e = lib.graph.search_hybrid_explain(q).await.unwrap();
+    let v = e.vector_search.expect("vector branch ran");
+
+    assert_eq!(e.vector_path, Some(VectorPath::HnswFiltered));
+    assert_eq!(e.candidates, 2_000, "k × overfetch, above the 1 800 members");
+    assert_eq!(e.ef_requested, Some(100), "the default ef");
+    assert_eq!(v.ef_requested, 100);
+    assert_eq!(v.stop, VectorStop::EfCap);
+    assert!(v.index_underfilled);
+    assert!(v.label_check.is_none());
+    // The walk starts at max(ef, requested candidates) and multiplies by 4
+    // per attempt up to the cap: 2 000 → 4 096.
+    let start = 100usize.max(e.candidates);
+    let expected = (1..v.rounds).fold(start, |ef, _| (ef * 4).min(EF_CAP));
+    assert_eq!(v.rounds, 2);
+    assert_eq!(v.ef_effective, Some(expected));
+    assert_eq!(v.ef_effective, Some(EF_CAP));
+    assert_eq!(e.ef_search, v.ef_effective, "ef_search is the effective ef");
+}
+
+/// A caller set above the exact cutoff with only three members that have a
+/// vector (the rest are notes without one) is ranked exactly over those
+/// three (#515): the route counts the members with a vector, not the set.
+/// Until 0.11.17 it walked the graph to the `ef` cap.
+#[tokio::test]
+async fn a_large_set_with_few_vectors_is_ranked_exactly() {
     let lib = library(1_997).await;
     let mut q = vector_query(10);
     let set: Vec<NodeId> = lib.docs[100..103].iter().chain(&lib.notes).copied().collect();
@@ -77,21 +108,13 @@ async fn escalation_to_the_cap_is_reported() {
     let e = lib.graph.search_hybrid_explain(q).await.unwrap();
     let v = e.vector_search.expect("vector branch ran");
 
-    assert_eq!(e.vector_path, Some(VectorPath::HnswFiltered));
+    assert_eq!(e.vector_path, Some(VectorPath::ExactOverAllowed));
     assert_eq!(e.hits.len(), 3, "only three members have a vector");
-    assert_eq!(e.ef_requested, Some(100), "the default ef");
-    assert_eq!(v.ef_requested, 100);
-    assert_eq!(v.stop, VectorStop::EfCap);
-    assert!(v.index_underfilled);
-    assert!(v.label_check.is_none());
-    // The walk starts at max(ef, requested candidates) and multiplies by 4
-    // per attempt up to the cap: 100 → 400 → 1 600 → 4 096.
-    let start = 100usize.max(e.candidates);
-    let expected = (1..v.rounds).fold(start, |ef, _| (ef * 4).min(EF_CAP));
-    assert_eq!(v.rounds, 4);
-    assert_eq!(v.ef_effective, Some(expected));
-    assert_eq!(v.ef_effective, Some(EF_CAP));
-    assert_eq!(e.ef_search, v.ef_effective, "ef_search is the effective ef");
+    let found: HashSet<NodeId> = e.hits.iter().map(|h| h.node_id).collect();
+    assert_eq!(found, lib.docs[100..103].iter().copied().collect());
+    assert_eq!(v.stop, VectorStop::ExactScan);
+    assert_eq!(v.ef_effective, None);
+    assert_eq!(v.rounds, 1);
 }
 
 /// A filtered walk that fills on the first attempt reports the starting ef.
