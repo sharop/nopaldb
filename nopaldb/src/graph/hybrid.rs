@@ -1319,7 +1319,9 @@ impl Graph {
     /// anyway — to confirm the label, or to check a value the index cannot
     /// key (a list, an object) — the whole filter is checked on them with
     /// the evaluator's equality, so a stale index entry never lets a
-    /// non-matching node in. Without a label and with indexable values only
+    /// non-matching node in. A label alone is confirmed on the label of
+    /// each record, without decoding the rest of the node (#519; see
+    /// [`Self::confirm`]). Without a label and with indexable values only
     /// nothing is read (as before #214 phase 2). With no indexable property
     /// the members come from the label (or, without one, from every node:
     /// the only correct source left). Until #214 phase 2 an unindexable
@@ -1396,9 +1398,26 @@ impl Graph {
     }
 
     /// The members that pass `filter`, read in blocks.
+    ///
+    /// A label-only filter reads just the label of each record
+    /// (`Storage::node_labels`), not the whole node: with a candidate set
+    /// and `label`, decoding every member (its text included) to look at
+    /// the label was most of the search, and grew with the set (#519).
+    /// The record is still what decides, so a member whose label changed
+    /// never passes, whatever the label index says.
     #[cfg(feature = "embeddings-index")]
     async fn confirm(&self, ids: Vec<NodeId>, filter: &NodeFilter) -> Result<HashSet<NodeId>> {
         let mut confirmed = HashSet::with_capacity(ids.len());
+        if let Some(label) = filter.label.as_deref().filter(|_| !filter.has_props()) {
+            for chunk in ids.chunks(1024) {
+                for (id, found) in chunk.iter().zip(self.storage.node_labels(chunk)?) {
+                    if found.as_deref() == Some(label) {
+                        confirmed.insert(*id);
+                    }
+                }
+            }
+            return Ok(confirmed);
+        }
         for chunk in ids.chunks(1024) {
             for (id, node) in chunk.iter().zip(self.get_nodes(chunk).await?) {
                 if node.is_some_and(|n| filter.matches(&n)) {
@@ -1770,6 +1789,73 @@ mod tests {
         let got: Vec<NodeId> = hits.iter().map(|(id, _)| *id).collect();
         let want: Vec<NodeId> = expected.iter().map(|(id, _)| *id).collect();
         assert_eq!(got, want, "exacto: el mismo top-k que la fuerza bruta");
+    }
+
+    /// A label filter on a candidate set is confirmed on the label stored in
+    /// each member's record, not on the label index: a node whose label was
+    /// rewritten without retiring its old entry (`Storage::insert_node`
+    /// does not retire it) never passes as the old label, in the hybrid
+    /// search or in `knn_in_filter`.
+    #[tokio::test]
+    async fn a_label_filter_on_candidates_reads_the_label_of_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Graph::open(dir.path()).await.unwrap();
+        let vecs = vectors(200, 8, 519);
+        let mut items = Vec::new();
+        let mut ids = Vec::new();
+        for (i, v) in vecs.iter().enumerate() {
+            let label = if i % 2 == 0 { "Receta" } else { "Nota" };
+            let node = Node::new(label).with_property("texto", PropertyValue::String(format!("nopal asado {i}")));
+            let id = graph.add_node(node).await.unwrap();
+            items.push((id, v.clone()));
+            ids.push(id);
+        }
+        graph.add_node_embeddings("m", items).await.unwrap();
+        let target = ids[0];
+        let query = vecs[0].clone();
+
+        let search = |graph: &Graph| {
+            let mut q = HybridQuery::new();
+            q.vector = Some((query.clone(), "m".into()));
+            q.k = 10;
+            q.filter = Some(HybridFilter { label: Some("Receta".into()), props: vec![] });
+            q.candidates = CandidateSet::ids(ids.iter().copied());
+            let graph = graph.clone();
+            async move { graph.search_hybrid(q).await.unwrap() }
+        };
+        let labels_of = |hits: Vec<NodeId>| {
+            let graph = graph.clone();
+            async move {
+                let mut out = Vec::new();
+                for id in hits {
+                    out.push(graph.get_node(id).await.unwrap().label);
+                }
+                out
+            }
+        };
+
+        let hits: Vec<NodeId> = search(&graph).await.into_iter().map(|h| h.node_id).collect();
+        assert_eq!(hits.len(), 10);
+        assert_eq!(hits[0], target, "the query is the target's own vector");
+        assert!(labels_of(hits).await.iter().all(|l| l == "Receta"));
+
+        // Same id, new label, the "Receta" entry of the label index left behind.
+        let mut renamed = graph.get_node(target).await.unwrap();
+        renamed.label = "Nota".into();
+        graph.storage().insert_node(&renamed).await.unwrap();
+
+        let hits: Vec<NodeId> = search(&graph).await.into_iter().map(|h| h.node_id).collect();
+        assert_eq!(hits.len(), 10);
+        assert!(!hits.contains(&target), "a node that is no longer a Receta does not pass as one");
+        assert!(labels_of(hits).await.iter().all(|l| l == "Receta"));
+
+        let filter = NodeFilter::new(Some(&HybridFilter { label: Some("Receta".into()), props: vec![] }), Vec::new());
+        let (hits, _) = graph
+            .knn_in_filter("m", &query, &filter, &CandidateSet::ids(ids.iter().copied()), 10, 1, 30)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 10);
+        assert!(hits.iter().all(|(id, _)| *id != target));
     }
 
     /// Un conjunto mayor que el corte pero con pocos miembros con vector (el

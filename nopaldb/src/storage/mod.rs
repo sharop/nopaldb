@@ -842,6 +842,67 @@ impl Storage {
         ])
     }
 
+    /// La etiqueta de cada nodo de `ids`, en el mismo orden (`None` si el
+    /// nodo no existe), leída del registro sin decodificar sus propiedades.
+    ///
+    /// Es lo que necesita confirmar un filtro de solo etiqueta sobre un
+    /// conjunto de candidatos: decodificar el nodo entero (con su texto)
+    /// para mirar la etiqueta era casi todo el coste. Se descartaron dos
+    /// alternativas. Leer los nodos completos en lote (`get_many`) ahorra
+    /// la consulta por clave, que no era lo caro. El índice de etiquetas
+    /// evitaría leer el registro, pero puede tener entradas de más (un
+    /// cambio de etiqueta retira la vieja DESPUÉS de escribir el nodo, y
+    /// `insert_node` no la retira): una entrada vieja dejaría pasar un nodo
+    /// que ya no tiene la etiqueta.
+    ///
+    /// El registro es el `Node` en MessagePack como arreglo (`id`, `label`,
+    /// …): se decodifica la etiqueta y el resto se salta sin construirlo.
+    /// Lee también el formato de mapa y tolera campos añadidos después de
+    /// `label`.
+    #[cfg(feature = "embeddings-index")]
+    pub(crate) fn node_labels(&self, ids: &[NodeId]) -> Result<Vec<Option<String>>> {
+        /// The `label` of a serialized `Node`, every other field skipped.
+        struct Label(String);
+        impl<'de> serde::Deserialize<'de> for Label {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                struct Visitor;
+                impl<'de> serde::de::Visitor<'de> for Visitor {
+                    type Value = Label;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("a serialized Node")
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Label, A::Error> {
+                        use serde::de::{Error, IgnoredAny};
+                        seq.next_element::<IgnoredAny>()?.ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                        let label: String = seq.next_element()?.ok_or_else(|| A::Error::invalid_length(1, &self))?;
+                        while seq.next_element::<IgnoredAny>()?.is_some() {}
+                        Ok(Label(label))
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Label, A::Error> {
+                        use serde::de::{Error, IgnoredAny};
+                        let mut label = None;
+                        while let Some(key) = map.next_key::<String>()? {
+                            if key == "label" {
+                                label = Some(map.next_value()?);
+                            } else {
+                                map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        label.map(Label).ok_or_else(|| A::Error::missing_field("label"))
+                    }
+                }
+                d.deserialize_struct("Node", &["id", "label", "properties", "kind"], Visitor)
+            }
+        }
+        let keys: Vec<_> = ids.iter().map(|id| keys::v2::node_key_v2(*id)).collect();
+        let refs: Vec<&[u8]> = keys.iter().map(|k| k.as_slice()).collect();
+        self.entities_ks
+            .get_many(&refs)?
+            .into_iter()
+            .map(|value| value.map(|v| deserialize::<Label>(&v).map(|l| l.0)).transpose())
+            .collect()
+    }
+
     /// Obtiene un nodo por ID
     pub async fn get_node(&self, id: NodeId) -> Result<Node> {
         let key = keys::v2::node_key_v2(id);
@@ -3440,6 +3501,38 @@ mod tests {
     use super::*;
     use crate::types::PropertyValue;
     use crate::mvcc::VersionedNode;
+
+    #[cfg(feature = "embeddings-index")]
+    #[tokio::test]
+    async fn node_labels_reads_only_the_label_of_each_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::new(dir.path()).await.unwrap();
+        let plain = Node::new("Nota");
+        let rich = Node::new("Libro")
+            .with_property("titulo", PropertyValue::String("El huerto del nopal".repeat(50)))
+            .with_property("paginas", PropertyValue::Int(312))
+            .with_property("temas", PropertyValue::List(vec![PropertyValue::String("cactus".into())]));
+        storage.insert_node(&plain).await.unwrap();
+        storage.insert_node(&rich).await.unwrap();
+        let missing = NodeId::new_v4();
+
+        let labels = storage.node_labels(&[rich.id, missing, plain.id, rich.id]).unwrap();
+        assert_eq!(labels, vec![Some("Libro".into()), None, Some("Nota".into()), Some("Libro".into())]);
+        for id in [plain.id, rich.id] {
+            assert_eq!(storage.node_labels(&[id]).unwrap()[0].as_deref(), Some(storage.get_node(id).await.unwrap().label.as_str()));
+        }
+        assert!(storage.node_labels(&[]).unwrap().is_empty());
+
+        // Un registro en forma de mapa y uno con un campo añadido al final.
+        let named = Node::new("Mapa").with_property("x", PropertyValue::Int(1));
+        let value = rmp_serde::to_vec_named(&named).unwrap();
+        storage.debug_raw_insert(ENTITIES_TREE, &keys::v2::node_key_v2(named.id), &value).unwrap();
+        let longer = Node::new("Largo");
+        let value = rmp_serde::to_vec(&(&longer.id, &longer.label, &longer.properties, &longer.kind, 7u8)).unwrap();
+        storage.debug_raw_insert(ENTITIES_TREE, &keys::v2::node_key_v2(longer.id), &value).unwrap();
+        let labels = storage.node_labels(&[named.id, longer.id]).unwrap();
+        assert_eq!(labels, vec![Some("Mapa".into()), Some("Largo".into())]);
+    }
 
     #[test]
     fn test_encode_v2_type_tags_are_disjoint() {

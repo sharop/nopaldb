@@ -238,7 +238,13 @@ hydration that followed paid it again: 17 µs → 5.7 ms). Since 0.6.16 the
 exact path takes the vectors from the index itself, which already holds them
 in memory, and the embeddings keyspace is cached like the others. What is
 left with a filter is the property lookup and the label confirmation on the
-set.
+set. Since 0.11.18 (#519) a label-only filter confirms the label by reading
+just the label of each member's record, without decoding the node (its
+properties, its text): that decoding was most of a search over a set of
+thousands of members, and grew with the set. A filter with properties still
+reads the whole node, since it checks them on it. The record decides in both
+cases, not the label index, which can hold an entry for a label the node no
+longer has.
 
 The NQL `where` restricts the universe since 0.7.0 (see [NQL
 `hybrid()`](#nql-hybrid)). Since 0.9.0 (#214 phase 2b) a Leiden community
