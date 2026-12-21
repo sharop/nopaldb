@@ -22,6 +22,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Los conjuntos que no pasan del límite no cambian: no se cuenta nada.
   - Aplica a `search_hybrid` y `search_hybrid_explain` con `candidates`, y a
     `similar_to` dentro del universo de una sentencia NQL.
+- **Un filtro de solo etiqueta sobre un conjunto de candidatos lee solo la
+  etiqueta de cada miembro (#519).** Para confirmar la etiqueta se
+  decodificaba el nodo entero de cada miembro, con sus propiedades y su
+  texto. Con miles de miembros eso era casi todo el tiempo de la búsqueda y
+  crecía con el conjunto.
+  - Ahora se decodifica solo la etiqueta del registro. El resultado no
+    cambia: sigue decidiendo el registro, no el índice de etiquetas, que
+    puede tener una entrada de una etiqueta que el nodo ya no tiene.
+  - Un filtro con propiedades sigue leyendo el nodo entero.
+  - Aplica a `search_hybrid`, `search_hybrid_explain` y `search_hybrid_labels`
+    con `candidates` y `label`, y a `similar_to` dentro del universo de una
+    sentencia NQL.
 
 ### Fixed
 - **`search_hybrid_explain` reporta el `ef` que usó la rama vectorial, no el
