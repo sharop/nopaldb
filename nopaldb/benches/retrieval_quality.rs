@@ -95,6 +95,11 @@
 //! para que se suba la línea base. Una fila que falta en un lado también es
 //! error. Actualizar la línea base es copiar el JSON de una corrida. Las dos
 //! rutas, absolutas: `cargo bench` corre desde `nopaldb/`.
+//!
+//! **Modo `universes`** (`NOPALDB_BENCH_MODE=universes`): la búsqueda dentro
+//! de un conjunto de candidatos frente a la exhaustiva sobre ese conjunto y
+//! frente a un índice con solo sus párrafos. Tiene su propio JSON y no toca
+//! el gate; ver `retrieval_quality/universes.rs`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -102,6 +107,9 @@ use std::time::Instant;
 
 use nopaldb::types::{Edge, Node, NodeId, PropertyValue};
 use nopaldb::{AnchorCutoff, AnchorQuery, Direction, ExpandOptions, Graph, HybridFilter, HybridQuery, Rank};
+
+#[path = "retrieval_quality/universes.rs"]
+mod universes;
 
 const K: usize = 10;
 const MODEL: &str = "m";
@@ -438,19 +446,8 @@ fn check_baseline(current: &serde_json::Value, baseline: &serde_json::Value, tol
     failures
 }
 
-fn main() {
-    let dir = PathBuf::from(std::env::var("NOPALDB_BENCH_DATA").expect(
-        "NOPALDB_BENCH_DATA=<dir> written by nopaldb/python/scripts/prepare_2wiki.py",
-    ));
-    let model = env_or("NOPALDB_BENCH_MODEL", "minilm");
-    let n_questions = env_usize("NOPALDB_BENCH_QUESTIONS", 1000);
-    let seeds = env_usize("NOPALDB_BENCH_SEEDS", 5);
-    let efs: Vec<usize> = env_or("NOPALDB_BENCH_EF", "30,100").split(',').map(|x| x.trim().parse().expect("ef")).collect();
-
-    let manifest: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).expect("manifest.json")).expect("manifest");
-    let dim = manifest["models"][&model]["dim"].as_u64().expect("model dim") as usize;
-    let questions: Vec<Question> = read_jsonl(&dir.join("questions.jsonl"))
+fn read_questions(dir: &Path) -> Vec<Question> {
+    read_jsonl(&dir.join("questions.jsonl"))
         .into_iter()
         .map(|q| Question {
             text: q["question"].as_str().unwrap().to_string(),
@@ -463,7 +460,26 @@ fn main() {
                 .map(|e| (e[0].as_str().unwrap().into(), e[1].as_str().unwrap().into(), e[2].as_str().unwrap().into()))
                 .collect(),
         })
-        .collect();
+        .collect()
+}
+
+fn main() {
+    let dir = PathBuf::from(std::env::var("NOPALDB_BENCH_DATA").expect(
+        "NOPALDB_BENCH_DATA=<dir> written by nopaldb/python/scripts/prepare_2wiki.py",
+    ));
+    if env_or("NOPALDB_BENCH_MODE", "gate") == "universes" {
+        universes::run(&dir);
+        return;
+    }
+    let model = env_or("NOPALDB_BENCH_MODEL", "minilm");
+    let n_questions = env_usize("NOPALDB_BENCH_QUESTIONS", 1000);
+    let seeds = env_usize("NOPALDB_BENCH_SEEDS", 5);
+    let efs: Vec<usize> = env_or("NOPALDB_BENCH_EF", "30,100").split(',').map(|x| x.trim().parse().expect("ef")).collect();
+
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).expect("manifest.json")).expect("manifest");
+    let dim = manifest["models"][&model]["dim"].as_u64().expect("model dim") as usize;
+    let questions = read_questions(&dir);
     let qvectors = read_f32(&dir.join(format!("{model}.questions.f32")), dim);
     assert_eq!(questions.len(), qvectors.len());
     let picked = sample(questions.len(), n_questions, 212);
