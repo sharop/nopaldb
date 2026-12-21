@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.11.18] - unreleased
 
 ### Changed
 - **La búsqueda vectorial sobre un conjunto de candidatos elige su ruta por
