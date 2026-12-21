@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **La búsqueda vectorial sobre un conjunto de candidatos elige su ruta por
+  los miembros que tienen vector, no por el tamaño del conjunto (#515).**
+  Un conjunto mayor que `exact_over_allowed_limit` iba siempre por el
+  recorrido filtrado del grafo HNSW, aunque casi ninguno de sus miembros
+  tuviera vector, como pasa con un conjunto que mezcla etiquetas. El recorrido
+  escalaba el ef hasta el tope buscando unos cuantos puntos.
+  - Ahora, si el conjunto pasa del límite, se cuentan sus miembros con vector
+    y el conteo para en cuanto pasa el límite. Si no lo pasan, la búsqueda es
+    exacta sobre ellos (`VectorPath::ExactOverAllowed`).
+  - Los conjuntos que no pasan del límite no cambian: no se cuenta nada.
+  - Aplica a `search_hybrid` y `search_hybrid_explain` con `candidates`, y a
+    `similar_to` dentro del universo de una sentencia NQL.
+
 ### Fixed
 - **`search_hybrid_explain` reporta el `ef` que usó la rama vectorial, no el
   pedido (#511).** `HybridExplain::ef_search` se documentaba como efectivo,

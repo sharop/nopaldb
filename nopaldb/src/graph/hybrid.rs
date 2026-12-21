@@ -1029,6 +1029,13 @@ impl Graph {
     /// gets costlier as the allowed fraction shrinks, the scan only with the
     /// set's size (#254).
     ///
+    /// The size that counts is that of the members with a vector, not of the
+    /// set. A large set whose members mostly have no vector — a candidate set
+    /// mixing labels — has only a few points for the walk to find, and the
+    /// walk would escalate `ef` to its cap looking for them, while the scan
+    /// over those few is trivial. Members are counted only when the set
+    /// exceeds the limit, and the count stops one past it.
+    ///
     /// Only the caller knows the allowed cardinality — the index sees an opaque
     /// closure — so the decision lives here, not in `HnswIndex`.
     ///
@@ -1102,7 +1109,16 @@ impl Graph {
         };
 
         let index_len = index.read().unwrap_or_else(|e| e.into_inner()).len();
-        if set.len() <= exact_over_allowed_limit(index_len) && index_len > EXACT_SEARCH_THRESHOLD {
+        let limit = exact_over_allowed_limit(index_len);
+        // La ruta se elige por los miembros que tienen vector, no por el
+        // tamaño del conjunto: un conjunto grande con pocos vectores (por
+        // ejemplo, etiquetas mezcladas) haría recorrer el grafo hasta el tope
+        // de ef buscando unos cuantos puntos. El conteo para en cuanto pasa el
+        // límite, así que cuesta a lo más `limit + 1` consultas a un mapa.
+        let small_enough = index_len > EXACT_SEARCH_THRESHOLD
+            && (set.len() <= limit
+                || embedded_up_to(&index.read().unwrap_or_else(|e| e.into_inner()), set, limit) <= limit);
+        if small_enough {
             // Los vectores salen del índice, bajo el read lock y sin `await`
             // dentro; se puntúan con el lock ya liberado. Todo vector
             // indexado tiene la dimensión del índice (`insert` lo valida),
@@ -1562,6 +1578,22 @@ fn intersect(acc: Option<HashSet<NodeId>>, next: HashSet<NodeId>) -> HashSet<Nod
     }
 }
 
+/// Members of `set` with a vector in `index`, counting no further than
+/// `limit + 1`: the caller only needs to know whether they exceed `limit`.
+#[cfg(feature = "embeddings-index")]
+fn embedded_up_to(index: &crate::embeddings::HnswIndex, set: &HashSet<NodeId>, limit: usize) -> usize {
+    let mut n = 0;
+    for id in set {
+        if index.contains(*id) {
+            n += 1;
+            if n > limit {
+                break;
+            }
+        }
+    }
+    n
+}
+
 #[cfg(all(test, feature = "hybrid"))]
 mod tests {
     use super::*;
@@ -1738,6 +1770,97 @@ mod tests {
         let got: Vec<NodeId> = hits.iter().map(|(id, _)| *id).collect();
         let want: Vec<NodeId> = expected.iter().map(|(id, _)| *id).collect();
         assert_eq!(got, want, "exacto: el mismo top-k que la fuerza bruta");
+    }
+
+    /// Un conjunto mayor que el corte pero con pocos miembros con vector (el
+    /// resto son nodos sin embedding de este modelo) se puntúa exacto sobre
+    /// esos miembros: la ruta se elige por los que tienen vector, no por el
+    /// tamaño del conjunto. Antes recorría el grafo hasta el tope de ef.
+    #[tokio::test]
+    async fn large_set_with_few_vectors_ranks_exactly_over_them() {
+        use crate::embeddings::exact_over_allowed_limit;
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Graph::open(dir.path()).await.unwrap();
+
+        let dim = 8;
+        let n = 2_000;
+        let vecs = vectors(n, dim, 515);
+        let mut items = Vec::with_capacity(n);
+        let mut embedded: Vec<(NodeId, Vec<f32>)> = Vec::new();
+        for (i, v) in vecs.iter().enumerate() {
+            let id = graph.add_node(Node::new("Frag")).await.unwrap();
+            items.push((id, v.clone()));
+            if i % 10 == 0 {
+                embedded.push((id, v.clone()));
+            }
+        }
+        graph.add_node_embeddings("m", items).await.unwrap();
+        let shared = graph.get_or_build_embedding_index("m").await.unwrap();
+        let index = &shared;
+        let limit = exact_over_allowed_limit(index.read().unwrap().len());
+
+        // Conjunto: 200 miembros con vector y `limit + 500` ids sin vector.
+        let mut allowed: HashSet<NodeId> = embedded.iter().map(|(id, _)| *id).collect();
+        while allowed.len() <= limit + 500 {
+            allowed.insert(NodeId::new_v4());
+        }
+        assert!(allowed.len() > limit);
+
+        let query = &vecs[7];
+        let k = 10;
+        let (hits, path, report) = graph.vector_path_traced(index, query, Some(&allowed), k, 30).await.unwrap();
+        assert_eq!(path, VectorPath::ExactOverAllowed);
+        assert_eq!(report.ef_effective, None);
+        assert_eq!(report.stop, VectorStop::ExactScan);
+
+        let mut expected: Vec<(NodeId, f32)> = embedded.iter().map(|(id, v)| (*id, cosine_ref(query, v))).collect();
+        expected.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        expected.truncate(k);
+        let got: Vec<NodeId> = hits.iter().map(|(id, _)| *id).collect();
+        let want: Vec<NodeId> = expected.iter().map(|(id, _)| *id).collect();
+        assert_eq!(got, want, "exacto sobre los miembros con vector");
+    }
+
+    /// El borde se mide en miembros con vector: con `limit` de ellos la ruta
+    /// es exacta; con `limit + 1`, recorrido filtrado. Los ids sin vector del
+    /// conjunto no cuentan en ninguno de los dos lados.
+    #[tokio::test]
+    async fn the_route_edge_counts_members_with_a_vector() {
+        use crate::embeddings::exact_over_allowed_limit;
+        let dir = tempfile::tempdir().unwrap();
+        let graph = Graph::open(dir.path()).await.unwrap();
+
+        let dim = 8;
+        let n = 2_000;
+        let vecs = vectors(n, dim, 1515);
+        let mut ids = Vec::with_capacity(n);
+        let mut items = Vec::with_capacity(n);
+        for v in &vecs {
+            let id = graph.add_node(Node::new("Frag")).await.unwrap();
+            ids.push(id);
+            items.push((id, v.clone()));
+        }
+        graph.add_node_embeddings("m", items).await.unwrap();
+        let shared = graph.get_or_build_embedding_index("m").await.unwrap();
+        let index = &shared;
+        let limit = exact_over_allowed_limit(index.read().unwrap().len());
+        assert!(limit < n);
+
+        let padded = |members: usize| -> HashSet<NodeId> {
+            let mut set: HashSet<NodeId> = ids[..members].iter().copied().collect();
+            for _ in 0..limit {
+                set.insert(NodeId::new_v4());
+            }
+            set
+        };
+
+        let (_, at_limit) = graph.vector_path(index, &vecs[3], Some(&padded(limit)), 10, 30).await.unwrap();
+        assert_eq!(at_limit, VectorPath::ExactOverAllowed, "{limit} miembros con vector: exacto");
+
+        let (hits, past_limit) = graph.vector_path(index, &vecs[3], Some(&padded(limit + 1)), 10, 30).await.unwrap();
+        assert_eq!(past_limit, VectorPath::HnswFiltered, "{} miembros con vector: recorrido", limit + 1);
+        let members: HashSet<NodeId> = ids[..=limit].iter().copied().collect();
+        assert!(hits.iter().all(|(id, _)| members.contains(id)), "el recorrido no sale del conjunto");
     }
 
     /// Un conjunto permitido GRANDE no se materializa: va por el grafo con el
