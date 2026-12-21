@@ -34,6 +34,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Aplica a `search_hybrid`, `search_hybrid_explain` y `search_hybrid_labels`
     con `candidates` y `label`, y a `similar_to` dentro del universo de una
     sentencia NQL.
+- **La rama de texto con un conjunto de candidatos de más de 512 miembros
+  dimensiona su primer pedido por la fracción del índice que ocupa el
+  conjunto (#521).** Pedía primero `k × overfetch` hits globales y escalaba ×4
+  hasta llenar o llegar al tope de 1000: tres o cuatro rondas que releían los
+  mismos documentos.
+  - Ahora la primera ronda pide lo que esa fracción dice que hace falta, más
+    un 25 %, hasta el tope. Desde la segunda, el tamaño de cada pedido lo
+    decide la tasa de aciertos medida, como con un filtro de propiedades. A
+    diferencia de ese caso, la tasa no corta la escalada antes del tope.
+  - El resultado no cambia: el texto sigue siendo completo dentro del
+    conjunto y los scores son los mismos. Cambia cuántos hits globales se
+    leen.
+  - Los conjuntos de hasta 512 miembros no cambian: se puntúan directamente.
+  - Aplica a `search_hybrid`, `search_hybrid_explain` y `search_hybrid_labels`
+    con `candidates`, y a `hybrid()` dentro del universo de una sentencia NQL.
 
 ### Fixed
 - **`search_hybrid_explain` reporta el `ef` que usó la rama vectorial, no el

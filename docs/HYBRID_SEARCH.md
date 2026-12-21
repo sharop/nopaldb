@@ -264,8 +264,8 @@ matches the text is a candidate, whatever the selectivity. `text_path` in
 | no filter | `global`: top `k × overfetch` by BM25 | the top-N *is* the answer |
 | label-only filter, or a broad property filter | `global_label_checked`: global top-N, filter checked in rank order, fetch escalated ×4 | complete |
 | property filter, allowed-set ≤ 512 | `term_set_over_allowed`: tantivy scores **only the allowed ids** (a term set over the stored `node_id`, AND-ed with the text); no global query | complete |
-| property filter, larger allowed-set, enough allowed documents inside the global top-N (escalating ×4 to 1000) | `global` | complete |
-| property filter, larger allowed-set, escalation reaches 1000 still short (or its pass rate says it would) | `global_then_term_set`: the allowed-set scored in chunks of 512 and merged | complete |
+| property filter or `candidates`, larger allowed-set, enough allowed documents inside the global top-N (fetch escalated to 1000, see below) | `global` | complete |
+| property filter or `candidates`, larger allowed-set, the fetch reaches 1000 still short (or its pass rate says it would) | `global_then_term_set`: the allowed-set scored in chunks of 512 and merged | complete |
 
 The question the branch answers is always *top-k of the text within the
 allowed-set*; the global top-N is only an opportunistic way to compute it,
@@ -291,6 +291,24 @@ before. End to end at 100k chunks (`retrieval` bench, release): text-only
 with a filter that leaves 20 chunks 0.23 ms, with one that leaves 1% (1000
 chunks, the chunked fallback) 11.4 ms; the same searches with a vector too
 2.4 ms and 17.5 ms; unfiltered 0.60 ms.
+
+How the global fetch grows depends on what is known before it. A property
+filter asks for twice the candidates first and then for what the measured
+pass rate says is needed. Since 0.11.18 (#521), a caller set (`candidates`)
+larger than 512 sizes its first fetch by the share of the index the set
+holds: a set holding a tenth of the indexed documents asks for about ten
+times the candidates, plus 25 %, up to 1000, instead of escalating ×4 from
+the candidates over three or four rounds that read the same documents again.
+From the second round on, the measured pass rate sizes each fetch, as with a
+property filter. Unlike a property filter, it does not cut the escalation
+short before the cap: the chunked term set that would follow grows with the
+set, not with the cap, so a wrong cut would cost more than the rounds it
+saves. The share assumes members spread at random over the index. For a set
+whose members rank first by BM25, the first fetch is larger than needed, which
+costs one bigger round, bounded by the cap. Members with no text in the index
+make the share look larger, so the first fetch comes out short and the
+measured rate takes over. The first fetch is not sized by the measured rate
+alone, because a first round of `candidates` is too small a sample.
 
 The cutoff is by set size only. A *rare* query term makes the global path
 cheap (0.02 ms per request, 0.56 ms for the whole escalation at 1% document
