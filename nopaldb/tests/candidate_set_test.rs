@@ -219,6 +219,97 @@ async fn label_only_filter_with_candidates_confirms_the_label_on_the_set() {
     assert_ne!(explain.vector_path, Some(VectorPath::LabelChecked), "sin atajo: hay conjunto");
 }
 
+/// Un conjunto del caller mayor que `TEXT_EXACT_THRESHOLD`, repartido por
+/// el índice, se resuelve con el top-N global (la primera ronda se
+/// dimensiona por la fracción del índice que ocupa el conjunto, #521) y da
+/// lo mismo que el ranking global restringido al conjunto: mismos scores,
+/// nada de fuera. Los miembros sin texto indexado (otra etiqueta) inflan la
+/// fracción aparente y no cambian el resultado; con un filtro de etiqueta,
+/// tampoco.
+#[tokio::test]
+async fn a_large_caller_set_spread_over_the_index_ranks_like_the_global_ranking() {
+    let graph = Graph::in_memory().await.unwrap();
+    let mut fragments = Vec::new();
+    for i in 0..2000usize {
+        let body = format!("fragmento {}", "relleno ".repeat(i % 60));
+        fragments.push(graph.add_node(Node::new("Fragment").with_property("body", s(&body))).await.unwrap());
+    }
+    let mut outside = Vec::new();
+    for _ in 0..400 {
+        outside.push(graph.add_node(Node::new("Entity").with_property("name", s("fragmento"))).await.unwrap());
+    }
+    graph.create_index("Fragment", "body", IndexType::FullText).await.unwrap();
+
+    let members: Vec<NodeId> = fragments.iter().step_by(3).copied().collect();
+    assert!(members.len() > nopaldb::graph::hybrid::TEXT_EXACT_THRESHOLD);
+    let member_set: HashSet<NodeId> = members.iter().copied().collect();
+
+    let mut all = HybridQuery::new();
+    all.text = Some("fragmento".into());
+    all.k = 2000;
+    all.overfetch = 1;
+    let global = graph.search_hybrid_explain(all).await.unwrap();
+    assert_eq!(global.hits.len(), 2000);
+    let mut expected: Vec<f32> = global
+        .hits
+        .iter()
+        .filter(|h| member_set.contains(&h.node_id))
+        .map(|h| h.text_score.unwrap())
+        .collect();
+    let global_score: std::collections::HashMap<NodeId, f32> =
+        global.hits.iter().map(|h| (h.node_id, h.text_score.unwrap())).collect();
+
+    for label in [None, Some("Fragment")] {
+        let mut q = HybridQuery::new();
+        q.text = Some("fragmento".into());
+        q.k = 10;
+        q.filter = label.map(|l| HybridFilter { label: Some(l.into()), props: vec![] });
+        q.candidates = CandidateSet::ids(members.iter().chain(&outside).copied());
+        let explain = graph.search_hybrid_explain(q).await.unwrap();
+        assert_eq!(explain.text_path, Some(TextPath::Global), "llena dentro del top-N ({label:?})");
+        let text = explain.text.unwrap();
+        assert_eq!(text.returned, text.requested, "la rama llena sus candidatos ({label:?})");
+        assert_eq!(explain.hits.len(), 10);
+        for h in &explain.hits {
+            assert!(member_set.contains(&h.node_id), "nada fuera del conjunto");
+            assert_eq!(h.text_score, Some(global_score[&h.node_id]), "mismo BM25 que sin conjunto");
+        }
+        let got: Vec<f32> = explain.hits.iter().map(|h| h.text_score.unwrap()).collect();
+        expected.truncate(10);
+        assert_eq!(got, expected, "los mismos scores que el ranking global restringido ({label:?})");
+    }
+}
+
+/// Un conjunto del caller cuyos miembros quedan todos detrás de las
+/// primeras rondas globales, pero dentro del tope: la tasa medida no corta
+/// la escalada (con un conjunto del caller solo dimensiona el siguiente
+/// pedido), así que la rama llena con el top-N global en vez de puntuar el
+/// conjunto entero por trozos (#521).
+#[tokio::test]
+async fn a_caller_set_behind_the_first_rounds_still_fills_within_the_cap() {
+    let graph = Graph::in_memory().await.unwrap();
+    let mut fragments = Vec::new();
+    for i in 0..2000usize {
+        // Más relleno, menos BM25: el rango global sigue a `i`.
+        let body = format!("fragmento {}", "relleno ".repeat(i / 4));
+        fragments.push(graph.add_node(Node::new("Fragment").with_property("body", s(&body))).await.unwrap());
+    }
+    graph.create_index("Fragment", "body", IndexType::FullText).await.unwrap();
+    let members: Vec<NodeId> = fragments[900..1500].to_vec();
+    assert!(members.len() > nopaldb::graph::hybrid::TEXT_EXACT_THRESHOLD);
+    let member_set: HashSet<NodeId> = members.iter().copied().collect();
+
+    let mut q = HybridQuery::new();
+    q.text = Some("fragmento".into());
+    q.k = 10;
+    q.candidates = CandidateSet::ids(members.iter().copied());
+    let explain = graph.search_hybrid_explain(q).await.unwrap();
+    assert_eq!(explain.text_path, Some(TextPath::Global), "llena dentro del tope, sin conjunto por trozos");
+    let text = explain.text.unwrap();
+    assert_eq!(text.returned, text.requested);
+    assert!(explain.hits.iter().all(|h| member_set.contains(&h.node_id)));
+}
+
 // ---- propiedades --------------------------------------------------------
 
 struct Corpus {

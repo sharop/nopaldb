@@ -928,6 +928,15 @@ impl IndexManager {
         metadata.get(index_name).cloned()
     }
 
+    /// Entries the index holds now (see [`IndexInfo::entries`]), or `None`
+    /// if it does not exist. Like `describe_index` without cloning the
+    /// metadata, and without flushing pending writes: a size hint, not a
+    /// count to rely on.
+    #[cfg(feature = "hybrid")]
+    pub(crate) async fn entries(&self, index_name: &str) -> Option<usize> {
+        self.indexes.read().await.get(index_name).map(|i| i.entries())
+    }
+
     /// Everything known about one index, or `None` if it does not exist.
     pub async fn describe_index(&self, index_name: &str) -> Option<IndexInfo> {
         let metadata = self.metadata.read().await.get(index_name).cloned()?;

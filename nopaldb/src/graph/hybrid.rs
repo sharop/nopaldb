@@ -228,7 +228,10 @@ impl VectorPath {
 #[cfg(feature = "hybrid")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextPath {
-    /// No filter: global top-N by BM25.
+    /// Global top-N by BM25. Without a filter, or with an allowed set
+    /// larger than [`TEXT_EXACT_THRESHOLD`] whose members filled the branch
+    /// within the top-N (the first fetch sized by the share of the index
+    /// the set holds).
     Global,
     /// Filter checked on the hits: global top-N, the filter checked on the
     /// hits in rank order, fetch escalated ×4; enough hits passed before the
@@ -835,6 +838,33 @@ impl Graph {
             // filtro de hasta el 50 % se resuelve así en una sola ronda.
             let first = if predict { candidates.saturating_mul(2) } else { candidates };
             let mut limit = first.clamp(1, cap);
+            // Con un conjunto ya construido de antemano (el del caller, #521)
+            // la fracción del índice que ocupa se conoce antes de la primera
+            // ronda: si es una décima parte, hacen falta ~10 hits globales
+            // por cada permitido, y escalar ×4 desde `candidates` para
+            // averiguarlo cuesta tres o cuatro rondas que leen los mismos
+            // documentos. La primera ronda pide lo que esa fracción dice (ver
+            // `first_text_fetch`), hasta el tope; desde la segunda, el tamaño
+            // del pedido lo decide la tasa medida, como con propiedades.
+            //
+            // Se descartó usar solo la tasa medida, sin la fracción: una
+            // primera ronda de `candidates` es una muestra tan corta que
+            // predice «no alcanza» para conjuntos que llenaban dentro del
+            // tope, y esos pagan el conjunto por trozos. Por lo mismo, con un
+            // conjunto del caller la tasa medida no corta la escalada antes
+            // del tope (`hopeless` sigue solo con propiedades): el conjunto
+            // por trozos crece con el conjunto, no con el tope, y un corte
+            // equivocado costaría más que la ronda que ahorra. Y se descartó
+            // ir directo al conjunto por trozos cuando la fracción no
+            // alcanza: un conjunto temático, cuyos miembros son justo los
+            // mejores por BM25, llena en la primera ronda. La fracción supone
+            // miembros repartidos al azar; si falla, lo que se pierde es una
+            // primera ronda más grande, acotada por el tope.
+            let known = allowed.as_ref().filter(|_| !checked).map(|s| s.len());
+            let known_set = known.is_some_and(|m| m > TEXT_EXACT_THRESHOLD);
+            let docs = if known_set { self.index_manager.entries(&index_name).await.unwrap_or(0) } else { 0 };
+            limit = first_text_fetch(limit, candidates, cap, known, docs);
+            let predict_text = predict || known_set;
             let small_set = allowed.as_ref().filter(|s| s.len() <= TEXT_EXACT_THRESHOLD);
             let (kept, path) = if let Some(set) = small_set {
                 (
@@ -879,7 +909,7 @@ impl Graph {
                             TextPath::GlobalThenTermSet,
                         );
                     }
-                    limit = next_fetch(limit, kept.len(), examined, candidates, predict).min(cap);
+                    limit = next_fetch(limit, kept.len(), examined, candidates, predict_text).min(cap);
                 }
             };
             for (id, score) in kept {
@@ -1573,6 +1603,26 @@ fn fetch_needed(kept: usize, examined: usize, want: usize) -> usize {
     }
 }
 
+/// First fetch of the global text query (#521). `base` is what the branch
+/// asks for without more knowledge. With an allowed set of `members` known
+/// before the query and larger than [`TEXT_EXACT_THRESHOLD`] (smaller ones
+/// never reach the global query), it is what `want` hits need if the
+/// members are spread at random over the `docs` of the index, plus 25 %,
+/// between `base` and `cap`. Members outside the index (another label, no
+/// text) make the share look larger than it is, so the fetch comes out
+/// short and the measured pass rate takes over from the second round. With
+/// no documents there is nothing to scale by: `base`.
+#[cfg(feature = "hybrid")]
+fn first_text_fetch(base: usize, want: usize, cap: usize, members: Option<usize>, docs: usize) -> usize {
+    match members {
+        Some(m) if m > TEXT_EXACT_THRESHOLD && docs > 0 => {
+            let needed = want.saturating_mul(docs).div_ceil(m.min(docs));
+            needed.saturating_add(needed / 4).clamp(base, cap.max(base))
+        }
+        _ => base,
+    }
+}
+
 /// The next fetch of a checked path. ×4 without `predict` (the label-only
 /// escalation, unchanged since 0.6.10). With `predict` (#214 phase 2), what
 /// the pass rate says is needed plus 25 %, never less than one more: a 90 %
@@ -2093,6 +2143,23 @@ mod tests {
         assert_eq!(next_fetch(40, 39, 40, 40, true), 52);
         assert_eq!(next_fetch(40, 1, 40, 40, true), 160);
         assert_eq!(next_fetch(40, 0, 40, 40, true), 160);
+    }
+
+    #[test]
+    fn the_first_text_fetch_follows_the_share_of_the_index() {
+        // A tenth of 10 000 documents: 400 needed for 40, plus 25 %.
+        assert_eq!(first_text_fetch(40, 40, 1000, Some(1000), 10_000), 500);
+        // A hundredth: past the cap, clamped to it.
+        assert_eq!(first_text_fetch(40, 40, 1000, Some(600), 60_000), 1000);
+        // The whole index, or more members than documents: `want` plus 25 %.
+        assert_eq!(first_text_fetch(40, 40, 1000, Some(10_000), 10_000), 50);
+        assert_eq!(first_text_fetch(40, 40, 1000, Some(20_000), 10_000), 50);
+        // Never below `base` (a property filter asks for twice the candidates).
+        assert_eq!(first_text_fetch(80, 40, 1000, Some(20_000), 10_000), 80);
+        // No set known, a set the term set scores whole, no documents: `base`.
+        assert_eq!(first_text_fetch(40, 40, 1000, None, 10_000), 40);
+        assert_eq!(first_text_fetch(40, 40, 1000, Some(TEXT_EXACT_THRESHOLD), 10_000), 40);
+        assert_eq!(first_text_fetch(40, 40, 1000, Some(1000), 0), 40);
     }
 
     #[test]
