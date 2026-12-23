@@ -82,7 +82,13 @@ impl ConstraintViolation {
 /// Reporte de validacion SHACL completo.
 ///
 /// `conforms = true` solo si no hay violaciones de severidad `Violation`.
+/// `conforms` no dice cuánto se comprobó: eso está en
+/// [`coverage`](Self::coverage).
+///
+/// `#[non_exhaustive]` desde 0.11.19: fuera del crate se lee, y se construye
+/// con [`from_violations`](Self::from_violations) o [`conforms()`](Self::conforms()).
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct ValidationReport {
     /// `true` si todos los focus nodes conforman con todos los shapes.
     pub conforms: bool,
@@ -91,6 +97,38 @@ pub struct ValidationReport {
     /// Cosas que el validador no pudo hacer y no calla: un `sh:targetNode`
     /// que no resuelve a ningún nodo, por ejemplo.
     pub notes: Vec<String>,
+    /// Cuánto alcanzó cada shape activa, en el orden en que se cargaron. Una
+    /// shape desactivada no aparece, igual que no se valida.
+    ///
+    /// Distingue «nada que comprobar» de «todo pasó»: con `conforms = true`,
+    /// una shape con `targets > 0` y `focus_nodes == 0` no validó ningún
+    /// nodo. No es un aviso ni una violación (una clase vacía suele ser
+    /// legítima); lo que se esperaba lo sabe quien llama.
+    pub coverage: Vec<ShapeCoverage>,
+}
+
+/// Lo que una shape alcanzó en una validación ([`ValidationReport::coverage`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct ShapeCoverage {
+    /// Nombre de la shape (`sh:name` o el local name de su IRI), el mismo de
+    /// [`ConstraintViolation::shape_name`].
+    pub shape: String,
+    /// IRI de la shape, si se cargó de Turtle.
+    pub iri: Option<String>,
+    /// Targets declarados (`sh:targetClass`, `sh:targetNode`, …). Con cero,
+    /// una shape cargada de Turtle solo existe para que otra la use
+    /// (`sh:node`, `sh:or`) y no valida nada por sí misma; una armada con la
+    /// API de Rust, sin IRI, valida todos los nodos.
+    pub targets: usize,
+    /// Focus nodes distintos que esos targets alcanzaron y que se validaron.
+    pub focus_nodes: usize,
+    /// Constraints de la shape: las de nodo, las de sus property shapes y las
+    /// de las shapes en línea de sus combinadores (`sh:or ( [ … ] [ … ] )`),
+    /// contadas igual que [`ShapesReport::constraints`]. Sumadas dan ese total
+    /// menos las de las shapes desactivadas, que se cargan pero no se
+    /// ejecutan: la diferencia es lo cargado y no ejecutado.
+    pub constraints: usize,
 }
 
 impl ValidationReport {
@@ -99,12 +137,12 @@ impl ValidationReport {
         let conforms = violations
             .iter()
             .all(|v| v.severity != Severity::Violation);
-        Self { conforms, violations, notes: vec![] }
+        Self { conforms, violations, notes: vec![], coverage: vec![] }
     }
 
     /// Reporte de conformidad total (sin violaciones).
     pub fn conforms() -> Self {
-        Self { conforms: true, violations: vec![], notes: vec![] }
+        Self { conforms: true, violations: vec![], notes: vec![], coverage: vec![] }
     }
 }
 
@@ -112,13 +150,19 @@ impl ValidationReport {
 /// por línea con razón, cada término `sh:*` que este validador no implementa
 /// y por eso NO va a comprobar. Vacío `ignored` = las shapes se aplican
 /// completas.
+///
+/// `#[non_exhaustive]` desde 0.11.19, como [`ValidationReport`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct ShapesReport {
     /// `sh:NodeShape` cargados.
     pub shapes: usize,
     /// `sh:property` cargados.
     pub property_shapes: usize,
-    /// Constraints (de nodo y de propiedad) cargadas.
+    /// Constraints cargadas: las de nodo, las de las property shapes y las de
+    /// las shapes en línea de los combinadores, de las shapes que se
+    /// conservaron (una property shape descartada no suma). Es la suma de
+    /// [`ShapeCoverage::constraints`] más las de las shapes desactivadas.
     pub constraints: usize,
     /// Términos no soportados o mal formados, con razón.
     pub ignored: Vec<String>,

@@ -2437,9 +2437,13 @@ impl PyGraph {
     /// Valida el grafo contra shapes SHACL escritas en Turtle.
     ///
     /// Returns:
-    ///     dict: {conforms, violations, notes, shapes, property_shapes,
+    ///     dict: {conforms, violations, notes, coverage, shapes, property_shapes,
     ///     constraints, ignored, warnings}. Cada violación es
     ///     {focus_node, shape, constraint, path, value, message, severity}.
+    ///     `coverage` tiene una entrada por shape activa,
+    ///     {shape, iri, targets, focus_nodes, constraints}: con `conforms`
+    ///     verdadero, una shape con `targets > 0` y `focus_nodes == 0` no
+    ///     validó ningún nodo («nada que comprobar», no «todo pasó»).
     ///     `ignored` lista, con razón, cada término `sh:*` que este validador
     ///     no comprueba; vacío significa que las shapes se aplican completas.
     ///     Un Turtle malformado levanta con línea y columna. El grafo no se
@@ -2458,6 +2462,17 @@ impl PyGraph {
         dict.set_item("conforms", report.conforms)?;
         dict.set_item("violations", violations_to_py(py, &report.violations)?)?;
         dict.set_item("notes", report.notes.clone())?;
+        let coverage = pyo3::types::PyList::empty(py);
+        for c in &report.coverage {
+            let d = pyo3::types::PyDict::new(py);
+            d.set_item("shape", &c.shape)?;
+            d.set_item("iri", c.iri.as_deref())?;
+            d.set_item("targets", c.targets)?;
+            d.set_item("focus_nodes", c.focus_nodes)?;
+            d.set_item("constraints", c.constraints)?;
+            coverage.append(d)?;
+        }
+        dict.set_item("coverage", coverage)?;
         dict.set_item("shapes", shapes.shapes)?;
         dict.set_item("property_shapes", shapes.property_shapes)?;
         dict.set_item("constraints", shapes.constraints)?;

@@ -10,6 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **El informe de validación dice cuántos nodos alcanzó cada shape (#529).**
+  `ValidationReport::coverage` trae un `ShapeCoverage` por shape activa, en el
+  orden de carga: nombre, IRI, `targets` declarados, `focus_nodes` validados y
+  `constraints`. Las constraints incluyen las ramas en línea de los
+  combinadores. Sumadas dan `ShapesReport::constraints` menos las de las
+  shapes desactivadas, que se cargan pero no se ejecutan.
+  - Distingue «nada que comprobar» de «todo pasó»: con `conforms = true`, una
+    shape con `targets > 0` y `focus_nodes == 0` no validó ningún nodo.
+    `conforms`, `violations` y `notes` no cambian, y cero nodos no es aviso.
+  - Una shape desactivada no aparece. En Python, `validate_shapes` gana la
+    clave `coverage`.
+  - **Cambio de API:** `ValidationReport` y `ShapesReport` pasan a
+    `#[non_exhaustive]`. Fuera del crate, `ValidationReport` se construye con
+    `from_violations` o `conforms`. Su JSON gana la clave `coverage`.
 - **El informe de importación RDF lista cada triple omitido y su causa
   (#527).** `ImportReport::skipped` trae una entrada `SkippedTriple` por
   triple contado en `triples_skipped`, en el orden del documento: sujeto,
@@ -33,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     cambia; construirlo con un literal de struct fuera del crate deja de
     compilar.
 
+### Fixed
+- **`ShapesReport::constraints` ya no cuenta las ramas de una property shape
+  descartada (#529).** Una `sh:property` sin `sh:path` se descarta y se reporta
+  en `ignored`, pero las shapes en línea de sus combinadores (`sh:or ( … )`)
+  seguían sumando al total. Ahora el total se cuenta sobre las shapes que se
+  conservaron, igual que `ShapeCoverage::constraints`.
+
 ### Testing
 - **Regresiones de lo que se concluye cuando un modelo llega con IRIs o
   axiomas cambiados (#525).** `tests/ontology_regression_test.rs` fija, sobre
@@ -46,7 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       y faltan en la exportación (desde #527, `skipped` los nombra);
     - una forma con `sh:closed` conforma y deja los términos sin comprobar en
       `ignored`;
-    - un `sh:targetClass` sin instancias conforma sin nota.
+    - un `sh:targetClass` sin instancias conforma sin nota (desde #529,
+      `coverage` muestra cero focus nodes).
   - Si una versión cambia una de esas respuestas, se explica aquí y se
     actualiza el test.
 

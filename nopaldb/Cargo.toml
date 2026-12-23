@@ -247,6 +247,10 @@ name = "shacl_turtle_test"
 required-features = ["shacl"]
 
 [[test]]
+name = "shacl_coverage_test"
+required-features = ["shacl"]
+
+[[test]]
 name = "ontology_regression_test"
 required-features = ["shacl"]
 
