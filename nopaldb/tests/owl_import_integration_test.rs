@@ -300,6 +300,7 @@ async fn test_disjoint_with_becomes_one_edge_and_feeds_the_reasoner() {
     // Stated both ways: one edge for the unordered pair.
     assert_eq!(report.disjoint_pairs_added, 1);
     assert_eq!(report.triples_skipped, 0, "owl:disjointWith is consumed, not skipped");
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
     let edges = graph.get_edges_by_label(EDGE_DISJOINT_WITH).await.unwrap();
     assert_eq!(edges.len(), 1);
@@ -342,6 +343,7 @@ async fn test_all_disjoint_classes_of_four_writes_six_pairs() {
     let report = graph.import_turtle(ttl).await.unwrap();
     assert_eq!(report.disjoint_pairs_added, 6);
     assert_eq!(report.triples_skipped, 0, "the AllDisjointClasses node and its list are consumed");
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
     assert_eq!(graph.get_edges_by_label(EDGE_DISJOINT_WITH).await.unwrap().len(), 6);
 
     let atole = class_id(&graph, "Atole").await;
@@ -365,6 +367,8 @@ async fn test_subclass_of_owl_nothing_is_a_warning_not_a_node() {
     assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
     assert!(report.warnings[0].contains("owl:Nothing"), "{}", report.warnings[0]);
     assert_eq!(report.triples_skipped, 1, "the triple is reported, not stored");
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].cause, nopaldb::rdf_owl::importer::SkipCause::Nothing);
 }
 
 #[tokio::test]
@@ -405,4 +409,7 @@ owl:Nothing rdfs:subClassOf :Fantasma .
     assert_eq!(report.warnings.iter().filter(|w| w.contains("owl:Nothing")).count(), 3, "{:?}", report.warnings);
     assert!(report.warnings.iter().any(|w| w.contains("consigo misma")), "{:?}", report.warnings);
     assert_eq!(report.triples_skipped, 4, "{report:?}");
+    let causes: Vec<_> = report.skipped.iter().map(|t| t.cause).collect();
+    use nopaldb::rdf_owl::importer::SkipCause::{Nothing, SelfDisjoint};
+    assert_eq!(causes, [Nothing, Nothing, SelfDisjoint, Nothing], "{:?}", report.skipped);
 }

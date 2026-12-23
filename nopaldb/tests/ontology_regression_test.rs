@@ -160,15 +160,27 @@ async fn the_direct_round_trip_keeps_classes_subclasses_and_disjointness() -> Re
 
 /// Control, known loss: `rdfs:domain` and `rdfs:range` are not read, so they
 /// are counted as skipped and are missing from the export. They are lost on
-/// the direct path already, before any conversion. Today the four skipped
-/// triples are the ontology header, the property declaration, its domain and
-/// its range, and the report gives no warning for them.
+/// the direct path already, before any conversion. The four skipped triples
+/// are the ontology header, the property declaration, its domain and its
+/// range; there is no warning for them, but `skipped` names each one (#527).
 #[tokio::test]
 async fn control_domain_and_range_are_dropped_on_the_direct_path() -> Result<()> {
     let graph = Graph::in_memory().await?;
     let imported = graph.import_turtle(MODEL).await?;
     assert_eq!(imported.triples_skipped, 4, "header, property declaration, domain and range");
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let lost: Vec<_> = imported.skipped.iter().map(|t| (t.subject.as_str(), t.predicate.as_str())).collect();
+    assert_eq!(
+        lost,
+        [
+            ("https://lab.example/r", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
+            ("https://lab.example/r#issuer", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"),
+            ("https://lab.example/r#issuer", "http://www.w3.org/2000/01/rdf-schema#domain"),
+            ("https://lab.example/r#issuer", "http://www.w3.org/2000/01/rdf-schema#range"),
+        ],
+        "{:?}",
+        imported.skipped
+    );
 
     let export = graph.export_turtle().await?;
     assert!(!export.turtle.contains("domain"), "{}", export.turtle);

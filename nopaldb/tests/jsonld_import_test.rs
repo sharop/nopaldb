@@ -130,6 +130,7 @@ async fn turtle_jsonld_and_yamlld_give_the_same_graph() {
     assert_eq!(canon(&y).await, expected, "YAML-LD");
     for r in [&rt, &rj, &ry] {
         assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(r.skipped.len(), r.triples_skipped);
         assert_eq!(
             (r.classes_added, r.subclass_edges_added, r.instances_added, r.edges_created, r.triples_skipped),
             (rt.classes_added, rt.subclass_edges_added, rt.instances_added, rt.edges_created, rt.triples_skipped)

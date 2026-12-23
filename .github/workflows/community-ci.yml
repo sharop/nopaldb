@@ -111,7 +111,7 @@ jobs:
         run: |
           cargo clippy -p nopaldb --features json-ld -- -D warnings
           cargo test -p nopaldb --features json-ld --lib rdf_owl
-          cargo test -p nopaldb --features json-ld --test jsonld_import_test --test rdf_replace_test
+          cargo test -p nopaldb --features json-ld --test jsonld_import_test --test rdf_replace_test --test rdf_import_skipped_test
 
       - name: Test core tier
         run: cargo test -p nopaldb --features core --lib

@@ -163,9 +163,12 @@ across namespaces become two nodes, the second labelled `prefix:Name`.
   nothing in a user namespace is dropped in silence. The prefixes of every
   imported document are kept in the graph (`graph.rdf_prefixes()`).
 
-**Skipped** (counted in `triples_skipped`, which is therefore a list of
-axioms, never of data): `owl:Ontology` headers, property declarations,
+**Skipped** (counted in `triples_skipped` and listed one by one, with the
+cause, in `skipped`): `owl:Ontology` headers, property declarations,
 `rdfs:domain`/`rdfs:range`, `owl:equivalentClass` and the other OWL axioms.
+Also reserved predicates on individuals (`owl:sameAs`, `rdfs:seeAlso`), extra
+reserved types (`a :Invoice , owl:Thing`) and the cells of an RDF collection
+(`( :a :b )`, a JSON-LD `@list`): the list's members do not reach the graph.
 
 **Narrowed:** language tags (`"rosa"@es` lands as `rosa`), datatypes other
 than integer/decimal/boolean (`xsd:date` lands as its text), and edge

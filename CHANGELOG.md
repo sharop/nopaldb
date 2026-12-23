@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **El informe de importación RDF lista cada triple omitido y su causa
+  (#527).** `ImportReport::skipped` trae una entrada `SkippedTriple` por
+  triple contado en `triples_skipped`, en el orden del documento: sujeto,
+  predicado, objeto y `SkipCause`. Siempre se cumple
+  `skipped.len() == triples_skipped`.
+  - Causas: `VocabularySubject` (todo lo dicho de una cabecera o de una
+    propiedad declarada, su `rdfs:domain` y `rdfs:range` incluidos),
+    `UnmodelledPredicate`, `ReservedType`, `LiteralObject`, `Nothing` y
+    `SelfDisjoint`. Las dos últimas siguen además en `warnings`.
+  - Igual por Turtle, JSON-LD y YAML-LD. En Python, el diccionario de la
+    importación gana `skipped`: una lista de `{subject, predicate, object,
+    cause}` con `cause` en texto (`"vocabulary_subject"`, …).
+  - Sin posición en el documento: el parser entrega los triples sin ella.
+  - La lista es sobre todo esquema, pero también puede crecer con los datos:
+    un predicado reservado sobre individuos (`owl:sameAs`, `rdfs:seeAlso`), un
+    tipo reservado extra o las celdas `rdf:first`/`rdf:rest` de una colección
+    RDF dan una entrada por individuo o por celda. Se corrige la documentación
+    que decía que lo omitido nunca era dato.
+  - `triples_skipped` y `warnings` no cambian.
+  - **Cambio de API:** `ImportReport` pasa a `#[non_exhaustive]`. Leerlo no
+    cambia; construirlo con un literal de struct fuera del crate deja de
+    compilar.
+
 ### Testing
 - **Regresiones de lo que se concluye cuando un modelo llega con IRIs o
   axiomas cambiados (#525).** `tests/ontology_regression_test.rs` fija, sobre
@@ -19,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disyunción perdida, ambos efectos a la vez y la disyunción restituida.
   - Controles de pérdidas conocidas, que fijan la respuesta de hoy:
     - `rdfs:domain` y `rdfs:range` se cuentan en `triples_skipped`, sin aviso,
-      y faltan en la exportación;
+      y faltan en la exportación (desde #527, `skipped` los nombra);
     - una forma con `sh:closed` conforma y deja los términos sin comprobar en
       `ignored`;
     - un `sh:targetClass` sin instancias conforma sin nota.
