@@ -40,6 +40,7 @@ mod tests {
         assert_eq!(report.edges_created, 23);
         assert_eq!(report.placeholders_created, 0, "todo objeto del TTL está tipado");
         assert_eq!(report.triples_skipped, 0);
+        assert!(report.skipped.is_empty(), "{:?}", report.skipped);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
         let find = |label: &str, name_val: &str| {

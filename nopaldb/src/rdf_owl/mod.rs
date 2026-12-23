@@ -53,8 +53,12 @@
 //! declarations (`owl:ObjectProperty`, `owl:DatatypeProperty`, …),
 //! `rdfs:domain` / `rdfs:range` / `rdfs:subPropertyOf`, `owl:equivalentClass`
 //! and the other OWL axioms. Each adds one to
-//! `ImportReport::triples_skipped`. Everything in a user namespace is kept,
-//! so a non-zero count is a list of axioms, never of data.
+//! `ImportReport::triples_skipped`, and `ImportReport::skipped` lists each of
+//! them with its subject, predicate, object and [`importer::SkipCause`].
+//! A user predicate is always kept. What is skipped is the reserved vocabulary:
+//! mostly axioms, but also a reserved predicate on an individual (`owl:sameAs`,
+//! `rdfs:seeAlso`), an extra reserved type, and the `rdf:first` / `rdf:rest`
+//! cells of an RDF collection, whose members do not reach the graph.
 //!
 //! What is kept but *narrowed*: language tags (`"rosa"@es` lands as the
 //! string `rosa`), datatypes other than integer/decimal/boolean (`xsd:date`

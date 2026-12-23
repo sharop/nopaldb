@@ -105,6 +105,7 @@ async fn test_import_export_import_is_isomorphic() -> Result<()> {
     let second = b.import_turtle(&export.turtle).await?;
     assert!(second.warnings.is_empty(), "re-import must need no assumptions: {:?}", second.warnings);
     assert_eq!(second.triples_skipped, 0);
+    assert!(second.skipped.is_empty(), "{:?}", second.skipped);
     assert_eq!(second.placeholders_created, 1);
 
     assert_eq!(shape(&a).await, shape(&b).await);

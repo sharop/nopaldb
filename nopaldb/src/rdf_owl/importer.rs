@@ -102,7 +102,11 @@ fn is_reserved_namespace(iri: &str) -> bool {
 
 /// Summary of an RDF import (Turtle, JSON-LD or YAML-LD). Every counter counts what this call
 /// **created**; a second import of the same document reports zeros.
+///
+/// `#[non_exhaustive]` since 0.11.19: it is read, not built, outside the crate,
+/// and new fields (like [`skipped`](Self::skipped)) no longer break callers.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct ImportReport {
     /// `owl:Class` nodes created (declared, or created lazily because a
     /// `rdfs:subClassOf` or an `rdf:type` named them first).
@@ -125,16 +129,40 @@ pub struct ImportReport {
     /// `:y` never declared): they carry `iri` and `rdf_placeholder = true`
     /// and nothing else until a later import types them.
     pub placeholders_created: usize,
-    /// Triples that left nothing in the graph. With this importer that is
-    /// exactly the reserved vocabulary it does not model: `owl:Ontology`
-    /// headers, property declarations (`owl:ObjectProperty`, …),
-    /// `rdfs:domain`/`rdfs:range`, `owl:equivalentClass` and friends, and any
-    /// statement whose subject is such a vocabulary resource. Everything in a
-    /// user namespace is kept, so a non-zero count is a list of axioms, never
-    /// of data.
+    /// Triples that left nothing in the graph: statements in the reserved
+    /// vocabulary (RDF, RDFS, OWL, XSD) that the importer does not model.
+    /// Mostly schema: `owl:Ontology` headers, property declarations
+    /// (`owl:ObjectProperty`, …), `rdfs:domain`/`rdfs:range`,
+    /// `owl:equivalentClass` and friends, and any statement whose subject is
+    /// such a vocabulary resource. But not only schema: a reserved predicate on
+    /// an individual (`owl:sameAs`, `rdfs:seeAlso`), an extra reserved type
+    /// (`a :Invoice , owl:Thing`) and the `rdf:first` / `rdf:rest` cells of an
+    /// RDF collection (`:items ( :a :b )`, a JSON-LD `@list`) are skipped too,
+    /// one per individual or per cell. A user predicate with a literal or a
+    /// resource as object is always kept.
     ///
     /// Computed once, after all passes, from the same tests the passes used.
+    /// [`skipped`](Self::skipped) lists the same triples one by one, so
+    /// `skipped.len() == triples_skipped` always.
     pub triples_skipped: usize,
+    /// Every triple counted in [`triples_skipped`](Self::triples_skipped),
+    /// in document order, with why it left nothing in the graph.
+    ///
+    /// One entry per triple rather than a tally per term, so a caller can tell
+    /// *which* property lost its `rdfs:domain`. The list is mostly schema, but
+    /// it can grow with the data (see [`triples_skipped`](Self::triples_skipped)
+    /// for which statements do). It holds no more than the parsed document
+    /// the import already keeps in memory.
+    ///
+    /// Two causes ([`SkipCause::Nothing`], [`SkipCause::SelfDisjoint`]) are
+    /// also explained in [`warnings`](Self::warnings); they are listed here
+    /// too so that this list is the whole account.
+    ///
+    /// There is no source position: the parser hands over each triple
+    /// without one (only syntax errors carry a line and column), and the
+    /// JSON-LD and YAML-LD readers have none either. Subject and predicate
+    /// locate the statement.
+    pub skipped: Vec<SkippedTriple>,
     /// Things the import did on the document's behalf that the author should
     /// know about: an assumed default namespace, a class it had to create
     /// because a type named it without declaring it, a label it had to
@@ -152,6 +180,70 @@ pub struct ImportReport {
     /// reached, and replaced subjects the document no longer describes and
     /// nothing points at.
     pub nodes_removed: usize,
+}
+
+/// A triple an import left out of the graph, and why
+/// ([`ImportReport::skipped`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SkippedTriple {
+    /// The subject's IRI, or the identity of a blank node (`_:…`).
+    pub subject: String,
+    /// The predicate's IRI.
+    pub predicate: String,
+    /// The object: an IRI, a blank node identity, or a literal in N-Triples
+    /// form (`"text"`, `"5"^^<…#integer>`, `"rosa"@es`).
+    pub object: String,
+    /// Why nothing was written for it.
+    pub cause: SkipCause,
+}
+
+/// Why an import left a triple out ([`SkippedTriple::cause`]). Each variant is
+/// one of the tests the importer uses to decide what a triple means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SkipCause {
+    /// The subject is a vocabulary resource: it has only reserved types
+    /// (`owl:Ontology`, `owl:ObjectProperty`, …), so everything said about it
+    /// is left out, its `rdfs:domain` and `rdfs:range` included.
+    VocabularySubject,
+    /// A reserved predicate the importer does not model (`rdfs:domain` or
+    /// `rdfs:range` on an undeclared property, `owl:equivalentClass`,
+    /// `rdfs:subPropertyOf`, …).
+    UnmodelledPredicate,
+    /// An `rdf:type` naming a reserved type other than `owl:Class` and
+    /// `owl:NamedIndividual`, on a subject that is a class or has a type of
+    /// its own (otherwise the subject is a [`VocabularySubject`](Self::VocabularySubject)).
+    ReservedType,
+    /// A literal where a resource is expected: the object of `rdf:type`,
+    /// `rdfs:subClassOf` or `owl:disjointWith`.
+    LiteralObject,
+    /// `owl:Nothing` on either side of `rdfs:subClassOf` or
+    /// `owl:disjointWith`: the reasoner has ⊥ built in. Also a warning.
+    Nothing,
+    /// A class declared disjoint with itself. Also a warning.
+    SelfDisjoint,
+}
+
+impl SkipCause {
+    /// The cause as a stable snake_case name (`"vocabulary_subject"`, …), the
+    /// form the Python binding returns.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::VocabularySubject => "vocabulary_subject",
+            Self::UnmodelledPredicate => "unmodelled_predicate",
+            Self::ReservedType => "reserved_type",
+            Self::LiteralObject => "literal_object",
+            Self::Nothing => "nothing",
+            Self::SelfDisjoint => "self_disjoint",
+        }
+    }
+}
+
+impl std::fmt::Display for SkipCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Options of an RDF import ([`import_turtle_with`], and the JSON-LD and
@@ -1228,30 +1320,53 @@ pub(crate) async fn import_parsed(
     }
 
     // Final tally: a triple is "skipped" when no pass consumed it, decided
-    // here, once, with the same tests the passes used.
+    // here, once, with the same tests the passes used. Each `Some(cause)` is
+    // one of those tests failing.
     for t in triples {
         let subj = subject_iri(&t.subject, hash);
-        let consumed = if disjoint_consumed.contains(&subj) {
-            true // an owl:AllDisjointClasses and its member list: became edges
+        let cause = if disjoint_consumed.contains(&subj) {
+            None // an owl:AllDisjointClasses and its member list: became edges
         } else if im.vocabulary_subjects.contains(&subj) {
-            false
+            Some(SkipCause::VocabularySubject)
         } else if t.predicate.as_str() == OWL_DISJOINT_WITH {
             // Stored only as a real pair; ⊥ and self-pairs are warnings.
-            matches!(object_of(&t.object, hash), Object::Resource(o) if o != OWL_NOTHING_IRI && o != subj && subj != OWL_NOTHING_IRI)
+            match object_of(&t.object, hash) {
+                Object::Literal(_) => Some(SkipCause::LiteralObject),
+                Object::Resource(o) if o == OWL_NOTHING_IRI || subj == OWL_NOTHING_IRI => Some(SkipCause::Nothing),
+                Object::Resource(o) if o == subj => Some(SkipCause::SelfDisjoint),
+                Object::Resource(_) => None,
+            }
         } else if t.predicate == rdf::TYPE {
             match object_of(&t.object, hash) {
-                Object::Resource(obj) => !is_reserved_namespace(&obj) || obj == OWL_CLASS.as_str() || obj == OWL_NAMED_INDIVIDUAL.as_str(),
-                Object::Literal(_) => false,
+                Object::Resource(obj) => (is_reserved_namespace(&obj)
+                    && obj != OWL_CLASS.as_str()
+                    && obj != OWL_NAMED_INDIVIDUAL.as_str())
+                .then_some(SkipCause::ReservedType),
+                Object::Literal(_) => Some(SkipCause::LiteralObject),
             }
         } else if t.predicate == rdfs::SUB_CLASS_OF {
             // `owl:Nothing` on either side is reported in `warnings`, not stored.
-            matches!(object_of(&t.object, hash), Object::Resource(o) if o != OWL_NOTHING_IRI && subj != OWL_NOTHING_IRI)
+            match object_of(&t.object, hash) {
+                Object::Literal(_) => Some(SkipCause::LiteralObject),
+                Object::Resource(o) if o == OWL_NOTHING_IRI || subj == OWL_NOTHING_IRI => Some(SkipCause::Nothing),
+                Object::Resource(_) => None,
+            }
         } else {
             let p = t.predicate.as_str();
-            p == rdfs::LABEL.as_str() || p == rdfs::COMMENT.as_str() || !is_reserved_namespace(p)
+            let kept = p == rdfs::LABEL.as_str() || p == rdfs::COMMENT.as_str() || !is_reserved_namespace(p);
+            (!kept).then_some(SkipCause::UnmodelledPredicate)
         };
-        if !consumed {
+        if let Some(cause) = cause {
             im.report.triples_skipped += 1;
+            im.report.skipped.push(SkippedTriple {
+                subject: subj,
+                predicate: t.predicate.as_str().to_string(),
+                object: match object_of(&t.object, hash) {
+                    Object::Resource(o) => o,
+                    Object::Literal(l) => l.to_string(),
+                },
+                cause,
+            });
         }
     }
 
@@ -1389,6 +1504,7 @@ mod tests {
         assert_eq!(report.instances_added, 1);
         assert_eq!(report.edges_created, 1, "one instanceOf edge");
         assert_eq!(report.triples_skipped, 0, "both data properties end up on the node");
+        assert_eq!(report.skipped.len(), report.triples_skipped);
 
         let nodes = graph.get_nodes_by_label("Animal").await.unwrap();
         let fido = individual(&nodes);
@@ -1420,6 +1536,7 @@ mod tests {
         assert_eq!(report.classes_added, 1);
         assert_eq!(report.instances_added, 1);
         assert_eq!(report.triples_skipped, 0);
+        assert_eq!(report.skipped.len(), report.triples_skipped);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
         // Three triples that really are dropped, mixed with consumed ones:
@@ -1440,6 +1557,7 @@ mod tests {
         assert_eq!(report.classes_added, 1, "Suculenta, created because a type named it");
         assert_eq!(report.instances_added, 2, "Cactus and Tulipan");
         assert_eq!(report.triples_skipped, 3, "{report:?}");
+        assert_eq!(report.skipped.len(), report.triples_skipped);
         assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
         assert!(report.warnings[0].contains("Suculenta"));
 
@@ -1470,8 +1588,10 @@ mod tests {
         let second = import_turtle(&graph, &mut taxonomy, &source).await.unwrap();
 
         assert_eq!(first.triples_skipped, 0);
+        assert_eq!(first.skipped.len(), first.triples_skipped);
         assert!(zero(&second), "second import must create nothing: {second:?}");
         assert_eq!(second.triples_skipped, 0, "already-present data is not 'lost'");
+        assert_eq!(second.skipped.len(), second.triples_skipped);
         assert_eq!(graph.get_all_edges().await.unwrap().len(), edges_after_first, "no duplicate edges");
         assert_eq!(graph.get_all_nodes().await.unwrap().len(), nodes_after_first, "no duplicate nodes");
     }
@@ -1610,6 +1730,7 @@ mod tests {
         assert_eq!(report.classes_added, 1);
         assert_eq!(report.instances_added, 1);
         assert_eq!(report.triples_skipped, 0, "a lang tag must not desync the statement");
+        assert_eq!(report.skipped.len(), report.triples_skipped);
 
         let rosa = by_iri(&graph, "http://example.org/ontology#rosa").await;
         assert_eq!(rosa.label, "Planta");
@@ -1755,6 +1876,7 @@ fauna:rosalia a fauna:Rosa .
         assert_eq!(report.placeholders_created, 1, ":jardin was never declared");
         assert_eq!(report.edges_created, 2, "instanceOf + creceEn");
         assert_eq!(report.triples_skipped, 0);
+        assert_eq!(report.skipped.len(), report.triples_skipped);
 
         let rosa = by_iri(&graph, "http://example.org/ontology#rosa").await;
         let jardin = by_iri(&graph, "http://example.org/ontology#jardin").await;
@@ -1803,6 +1925,7 @@ fauna:rosalia a fauna:Rosa .
         assert_eq!(report.instances_added, 1);
         assert_eq!(report.edges_created, 2, "one instanceOf per class; owl:NamedIndividual is a no-op");
         assert_eq!(report.triples_skipped, 0);
+        assert_eq!(report.skipped.len(), report.triples_skipped);
 
         let manzanilla = by_iri(&graph, "http://example.org/ontology#manzanilla").await;
         assert_eq!(manzanilla.label, "Planta", "the first type names the node");
@@ -1839,6 +1962,7 @@ fauna:rosalia a fauna:Rosa .
         assert_eq!(second.edges_created, 3, "2 instanceOf + vecinoDe");
         assert_eq!(second.placeholders_created, 0, "haya is typed in the same file");
         assert_eq!(second.triples_skipped, 0);
+        assert_eq!(second.skipped.len(), second.triples_skipped);
         assert!(second.warnings.is_empty(), "{:?}", second.warnings);
     }
 

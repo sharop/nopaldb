@@ -2306,13 +2306,17 @@ impl PyGraph {
     ///
     /// Returns:
     ///     dict: {classes_added, subclass_edges_added, disjoint_pairs_added, instances_added,
-    ///           edges_created, placeholders_created, triples_skipped, warnings,
+    ///           edges_created, placeholders_created, triples_skipped, skipped, warnings,
     ///           properties_removed, edges_removed, nodes_removed}.
     ///     `disjoint_pairs_added` cuenta las aristas `disjointWith` (una por par de clases
     ///     de `owl:disjointWith` u `owl:AllDisjointClasses`), que `ELReasoner.from_graph` lee.
     ///     `triples_skipped` cuenta solo los triples que no dejaron nada en el grafo
     ///     (metadatos de clases, tipos desconocidos, axiomas no modelados); las data
     ///     properties de individuos se importan y no cuentan.
+    ///     `skipped` lista esos mismos triples, uno por entrada y en el orden del
+    ///     documento (`len(skipped) == triples_skipped`): dicts {subject, predicate,
+    ///     object, cause}, con `cause` en "vocabulary_subject", "unmodelled_predicate",
+    ///     "reserved_type", "literal_object", "nothing" o "self_disjoint".
     ///
     /// Requires:
     ///     Wheel compilado con `--features python-owl` (incluido en el tier `semantic`).
@@ -3229,6 +3233,16 @@ fn import_report_to_dict(
     dict.set_item("disjoint_pairs_added", report.disjoint_pairs_added)?;
     dict.set_item("instances_added",      report.instances_added)?;
     dict.set_item("triples_skipped",      report.triples_skipped)?;
+    let skipped = pyo3::types::PyList::empty(py);
+    for t in &report.skipped {
+        let d = pyo3::types::PyDict::new(py);
+        d.set_item("subject",   &t.subject)?;
+        d.set_item("predicate", &t.predicate)?;
+        d.set_item("object",    &t.object)?;
+        d.set_item("cause",     t.cause.as_str())?;
+        skipped.append(d)?;
+    }
+    dict.set_item("skipped",              skipped)?;
     dict.set_item("edges_created",        report.edges_created)?;
     dict.set_item("placeholders_created", report.placeholders_created)?;
     dict.set_item("warnings",             report.warnings.clone())?;
