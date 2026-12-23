@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Testing
+- **Regresiones de lo que se concluye cuando un modelo llega con IRIs o
+  axiomas cambiados (#525).** `tests/ontology_regression_test.rs` fija, sobre
+  un modelo ficticio de cuatro clases, la respuesta de `instanceOf` por IRI,
+  las clases insatisfacibles de `ELReasoner` y el dictamen de
+  `validate_shapes`. Lleva una entrada por efecto: el modelo tal cual con su
+  ida y vuelta por `export_turtle`, el separador de IRIs cambiado, la
+  disyunción perdida, ambos efectos a la vez y la disyunción restituida.
+  - Controles de pérdidas conocidas, que fijan la respuesta de hoy:
+    - `rdfs:domain` y `rdfs:range` se cuentan en `triples_skipped`, sin aviso,
+      y faltan en la exportación;
+    - una forma con `sh:closed` conforma y deja los términos sin comprobar en
+      `ignored`;
+    - un `sh:targetClass` sin instancias conforma sin nota.
+  - Si una versión cambia una de esas respuestas, se explica aquí y se
+    actualiza el test.
+
 ## [0.11.18] - 2026-12-21
 
 ### Changed
