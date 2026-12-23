@@ -38,6 +38,8 @@ async fn shapes_from_turtle_find_exactly_the_planted_defects() -> Result<()> {
 
     assert!(!report.conforms);
     assert!(report.notes.is_empty(), "{:?}", report.notes);
+    assert_eq!(report.coverage.iter().map(|c| c.constraints).sum::<usize>(), shapes.constraints);
+    assert!(report.coverage.iter().all(|c| c.focus_nodes > 0), "{:?}", report.coverage);
 
     // Resolve focus nodes back to their IRIs.
     let mut found: Vec<(String, String, Option<String>, Option<PropertyValue>)> = Vec::new();

@@ -343,11 +343,11 @@ async fn a_closed_shape_with_a_failing_rule_reports_both() -> Result<()> {
     Ok(())
 }
 
-/// Control, known gap: a target class with no instances yields a conforming
-/// report with no violations and no note. Nothing in the report tells "no
-/// record was there to check" from "every record passed".
+/// Control: a target class with no instances yields a conforming report with
+/// no violations and no note. Since #529 `coverage` tells "no record was
+/// there to check" from "every record passed": one target, zero focus nodes.
 #[tokio::test]
-async fn control_a_target_with_no_focus_nodes_conforms_silently() -> Result<()> {
+async fn control_a_target_with_no_focus_nodes_conforms_and_coverage_shows_it() -> Result<()> {
     let graph = Graph::in_memory().await?;
     graph.import_turtle(MODEL).await?;
     let (report, shapes) = graph.validate_shapes(SHAPE).await?;
@@ -356,5 +356,7 @@ async fn control_a_target_with_no_focus_nodes_conforms_silently() -> Result<()> 
     assert!(report.violations.is_empty());
     assert!(report.notes.is_empty(), "{:?}", report.notes);
     assert!(shapes.ignored.is_empty(), "{:?}", shapes.ignored);
+    let c = &report.coverage;
+    assert_eq!((c.len(), c[0].targets, c[0].focus_nodes, c[0].constraints), (1, 1, 0, 3), "{c:?}");
     Ok(())
 }

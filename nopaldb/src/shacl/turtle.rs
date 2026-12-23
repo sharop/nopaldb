@@ -198,6 +198,10 @@ pub fn parse_shapes(source: &str) -> Result<(Vec<Shape>, ShapesReport)> {
         report.shapes += 1;
         shapes.push(shape);
     }
+    // Counted from what was kept, not while parsing: a property shape that is
+    // then discarded (no `sh:path`) must not leave its combinator branches in
+    // the total. The same count as `ShapeCoverage::constraints`.
+    report.constraints = shapes.iter().map(super::constraint_count).sum();
 
     Ok((shapes, report))
 }
@@ -262,14 +266,12 @@ fn shape_body(doc: &Doc, subject: &str, report: &mut ShapesReport) -> Result<Sha
                     continue;
                 };
                 if let Some(ps) = property_shape(doc, &ps_key, &shown, report)? {
-                    report.constraints += ps.constraints.len();
                     report.property_shapes += 1;
                     shape.property_shapes.push(ps);
                 }
             }
             _ => {
                 if let Some(c) = constraint(doc, local, obj, &shown, report)? {
-                    report.constraints += 1;
                     shape.constraints.push(c);
                 }
             }

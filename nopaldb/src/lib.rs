@@ -107,7 +107,7 @@ pub use reasoner::{Axiom, CompletionRule, ELReasoner, Inference, Unsatisfiable, 
 pub mod shacl;
 
 #[cfg(feature = "shacl")]
-pub use shacl::{ShaclValidator, Shape, ValidationReport, ConstraintViolation, ShapesReport, TargetMode};
+pub use shacl::{ShaclValidator, Shape, ValidationReport, ConstraintViolation, ShapesReport, ShapeCoverage, TargetMode};
 
 // ML integrations (feature-gated)
 #[cfg(feature = "ml")]

@@ -59,7 +59,7 @@ pub mod turtle;
 
 pub use shape::{Shape, Target, PropertyShape, PathSpec, PathValue, ConstraintType, DatatypeKind, ShaclNodeKind, PatternConstraint};
 pub use constraint::{evaluate_constraints, evaluate_shape, component, EvalContext};
-pub use report::{ValidationReport, ConstraintViolation, Severity, ShapesReport};
+pub use report::{ValidationReport, ConstraintViolation, Severity, ShapesReport, ShapeCoverage};
 pub use turtle::parse_shapes;
 
 
@@ -92,6 +92,18 @@ pub enum TargetMode {
     ExactLabel,
 }
 
+
+/// Las constraints de una shape como las cuenta [`ShapesReport::constraints`]:
+/// las de nodo, las de sus property shapes y, dentro de un combinador
+/// (`sh:and`, `sh:or`, `sh:xone`, `sh:not`), también las de sus shapes en
+/// línea. Una referencia `sh:node` cuenta uno; la shape referida se cuenta
+/// en su propia entrada.
+pub(crate) fn constraint_count(shape: &Shape) -> usize {
+    fn count(constraints: &[ConstraintType]) -> usize {
+        constraints.iter().map(|c| 1 + c.member_shapes().into_iter().map(constraint_count).sum::<usize>()).sum()
+    }
+    count(&shape.constraints) + shape.property_shapes.iter().map(|ps| count(&ps.constraints)).sum::<usize>()
+}
 impl ShaclValidator {
     /// Construye el validador con shapes programaticas (API fluida).
     ///
@@ -191,12 +203,20 @@ impl ShaclValidator {
         let mut notes = Vec::new();
         let mut ctx = self.context(graph);
         let mut scan = GraphScan::default();
+        let mut coverage = Vec::new();
 
         for shape in &self.shapes {
             if shape.deactivated {
                 continue;
             }
             let focus_nodes = self.resolve_focus_nodes(graph, shape, &mut notes, &mut scan).await?;
+            coverage.push(ShapeCoverage {
+                shape: shape.name.clone(),
+                iri: shape.iri.clone(),
+                targets: shape.targets.len(),
+                focus_nodes: focus_nodes.len(),
+                constraints: constraint_count(shape),
+            });
             for node_id in focus_nodes {
                 let violations = self.validate_focus_node(graph, shape, node_id, &mut ctx).await?;
                 all_violations.extend(violations);
@@ -205,6 +225,7 @@ impl ShaclValidator {
 
         let mut report = ValidationReport::from_violations(all_violations);
         report.notes = notes;
+        report.coverage = coverage;
         Ok(report)
     }
 

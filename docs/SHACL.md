@@ -103,7 +103,7 @@ nothing is validated.
 
 ## The report
 
-`ValidationReport { conforms, violations, notes }`. `conforms` is `true` when
+`ValidationReport { conforms, violations, notes, coverage }`. `conforms` is `true` when
 no violation has severity `Violation`. Each `ConstraintViolation`:
 
 | Field | |
@@ -126,6 +126,23 @@ stopped at the first failing value.
 
 `notes` lists what the validator could not do at all (a `sh:targetNode` that
 matches nothing). Both types derive `Serialize`.
+
+**What was checked.** `conforms` says whether something failed, not how much
+was checked. `coverage` has one `ShapeCoverage` per active shape (a
+deactivated one is not listed), in load order:
+
+| Field | |
+|---|---|
+| `shape`, `iri` | Which shape (the same name as `shape_name`). |
+| `targets` | Targets declared. Zero: a Turtle shape that only exists to be used by another (`sh:node`, `sh:or`); a Rust shape without targets or IRI checks every node. |
+| `focus_nodes` | Distinct nodes those targets reached and that were validated. |
+| `constraints` | Its constraints, inline combinator branches included, counted as `ShapesReport::constraints`. Summed, they give that total minus the constraints of deactivated shapes: the difference is what was loaded and not run. |
+
+A shape with `targets > 0` and `focus_nodes == 0` checked nothing: a
+`sh:targetClass` with no instances, or one that names a class the data does
+not use. That is neither a violation nor a note, because an empty class is
+often fine; whether nodes were expected is for the caller to decide. In
+Python, `validate_shapes` returns the same list under `coverage`.
 
 ## Shapes from Rust
 
