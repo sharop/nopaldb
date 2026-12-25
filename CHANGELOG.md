@@ -12,15 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **El informe de validación dice cuántos nodos alcanzó cada shape (#529).**
   `ValidationReport::coverage` trae un `ShapeCoverage` por shape activa, en el
-  orden de carga: nombre, IRI, `targets` declarados, `focus_nodes` validados y
-  `constraints`. Las constraints incluyen las ramas en línea de los
+  orden de carga: `shape_id`, nombre, IRI, `targets` declarados,
+  `focus_nodes` validados y `constraints`. Se cruza con las violaciones por
+  `shape_id`, porque dos shapes pueden tener el mismo nombre local; el id
+  solo vale dentro del mismo informe. Las constraints incluyen las ramas en línea de los
   combinadores. Sumadas dan `ShapesReport::constraints` menos las de las
   shapes desactivadas, que se cargan pero no se ejecutan.
   - Distingue «nada que comprobar» de «todo pasó»: con `conforms = true`, una
     shape con `targets > 0` y `focus_nodes == 0` no validó ningún nodo.
     `conforms`, `violations` y `notes` no cambian, y cero nodos no es aviso.
   - Una shape desactivada no aparece. En Python, `validate_shapes` gana la
-    clave `coverage`.
+    clave `coverage`, y cada violación gana `shape_id`.
   - **Cambio de API:** `ValidationReport` y `ShapesReport` pasan a
     `#[non_exhaustive]`. Fuera del crate, `ValidationReport` se construye con
     `from_violations` o `conforms`. Su JSON gana la clave `coverage`.

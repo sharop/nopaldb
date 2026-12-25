@@ -2439,9 +2439,12 @@ impl PyGraph {
     /// Returns:
     ///     dict: {conforms, violations, notes, coverage, shapes, property_shapes,
     ///     constraints, ignored, warnings}. Cada violación es
-    ///     {focus_node, shape, constraint, path, value, message, severity}.
+    ///     {focus_node, shape_id, shape, constraint, path, value, message,
+    ///     severity, nested}.
     ///     `coverage` tiene una entrada por shape activa,
-    ///     {shape, iri, targets, focus_nodes, constraints}: con `conforms`
+    ///     {shape_id, shape, iri, targets, focus_nodes, constraints}; se cruza
+    ///     con las violaciones por `shape_id`, porque `shape` (el nombre) puede
+    ///     repetirse, y el id solo vale dentro del mismo informe. Con `conforms`
     ///     verdadero, una shape con `targets > 0` y `focus_nodes == 0` no
     ///     validó ningún nodo («nada que comprobar», no «todo pasó»).
     ///     `ignored` lista, con razón, cada término `sh:*` que este validador
@@ -2465,6 +2468,7 @@ impl PyGraph {
         let coverage = pyo3::types::PyList::empty(py);
         for c in &report.coverage {
             let d = pyo3::types::PyDict::new(py);
+            d.set_item("shape_id", c.shape_id.to_string())?;
             d.set_item("shape", &c.shape)?;
             d.set_item("iri", c.iri.as_deref())?;
             d.set_item("targets", c.targets)?;
@@ -3221,6 +3225,7 @@ fn violations_to_py<'py>(
     for v in violations {
         let d = pyo3::types::PyDict::new(py);
         d.set_item("focus_node", v.focus_node.to_string())?;
+        d.set_item("shape_id", v.shape_id.to_string())?;
         d.set_item("shape", v.shape_name.clone())?;
         d.set_item("constraint", v.constraint.clone())?;
         d.set_item("path", v.path.clone())?;

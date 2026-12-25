@@ -133,7 +133,8 @@ deactivated one is not listed), in load order:
 
 | Field | |
 |---|---|
-| `shape`, `iri` | Which shape (the same name as `shape_name`). |
+| `shape_id` | The shape's id, the same `shape_id` its top-level violations carry: join coverage and violations on it, not on the name. It is only valid within one report (a Turtle shape gets a new id on every load), and a violation under `nested` may carry the id of an inline branch, which has no entry. |
+| `shape`, `iri` | Which shape (the same name as `shape_name`; readable, not unique). |
 | `targets` | Targets declared. Zero: a Turtle shape that only exists to be used by another (`sh:node`, `sh:or`); a Rust shape without targets or IRI checks every node. |
 | `focus_nodes` | Distinct nodes those targets reached and that were validated. |
 | `constraints` | Its constraints, inline combinator branches included, counted as `ShapesReport::constraints`. Summed, they give that total minus the constraints of deactivated shapes: the difference is what was loaded and not run. |
@@ -142,7 +143,8 @@ A shape with `targets > 0` and `focus_nodes == 0` checked nothing: a
 `sh:targetClass` with no instances, or one that names a class the data does
 not use. That is neither a violation nor a note, because an empty class is
 often fine; whether nodes were expected is for the caller to decide. In
-Python, `validate_shapes` returns the same list under `coverage`.
+Python, `validate_shapes` returns the same list under `coverage`, and each
+violation and coverage entry carries `shape_id` as a string.
 
 ## Shapes from Rust
 
