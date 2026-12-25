@@ -111,8 +111,17 @@ pub struct ValidationReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct ShapeCoverage {
+    /// Id de la shape, el mismo de [`ConstraintViolation::shape_id`] en las
+    /// violaciones de nivel superior que produjo. Es la clave para cruzar
+    /// cobertura y violaciones: el nombre se repite cuando dos shapes tienen
+    /// el mismo local name en espacios distintos.
+    ///
+    /// Solo vale dentro del mismo informe: una shape cargada de Turtle recibe
+    /// un id nuevo en cada carga. Las violaciones en `nested` de un combinador
+    /// pueden llevar el id de una rama en línea, que no tiene entrada aquí.
+    pub shape_id: NodeId,
     /// Nombre de la shape (`sh:name` o el local name de su IRI), el mismo de
-    /// [`ConstraintViolation::shape_name`].
+    /// [`ConstraintViolation::shape_name`]. Legible, pero no único.
     pub shape: String,
     /// IRI de la shape, si se cargó de Turtle.
     pub iri: Option<String>,

@@ -211,6 +211,7 @@ impl ShaclValidator {
             }
             let focus_nodes = self.resolve_focus_nodes(graph, shape, &mut notes, &mut scan).await?;
             coverage.push(ShapeCoverage {
+                shape_id: shape.id,
                 shape: shape.name.clone(),
                 iri: shape.iri.clone(),
                 targets: shape.targets.len(),

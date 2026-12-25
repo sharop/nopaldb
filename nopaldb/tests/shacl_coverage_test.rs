@@ -207,3 +207,34 @@ async fn a_rust_shape_without_targets_or_iri_reaches_every_node() -> Result<()> 
     assert_eq!(rows(&report.coverage), [("Everything", 0, nodes, 0)]);
     Ok(())
 }
+
+#[tokio::test]
+async fn two_shapes_with_the_same_local_name_are_told_apart_by_shape_id() -> Result<()> {
+    // Same local name in two namespaces: the name cannot join coverage and
+    // violations, `shape_id` can.
+    let (report, _) = validate(
+        DATA,
+        r#"
+@prefix b: <https://lab.example/billing#> .
+:RecordShape a sh:NodeShape ; sh:targetClass :Record ;
+    sh:property [ sh:path :number ; sh:pattern "^R" ] .
+b:RecordShape a sh:NodeShape ; sh:targetClass :Invoice ;
+    sh:property [ sh:path :issuer ; sh:maxCount 0 ] .
+"#,
+    )
+    .await?;
+    let [a, b] = report.coverage.as_slice() else { panic!("{:?}", report.coverage) };
+    assert_eq!((a.shape.as_str(), b.shape.as_str()), ("RecordShape", "RecordShape"));
+    assert_ne!(a.shape_id, b.shape_id);
+
+    // :RecordShape: inv1 and inv2 are Records whose number does not start with R.
+    // b:RecordShape: inv1 and inv2 each have an issuer.
+    assert_eq!(report.violations.len(), 4, "{:?}", report.violations);
+    for v in &report.violations {
+        let owners: Vec<_> = report.coverage.iter().filter(|c| c.shape_id == v.shape_id).collect();
+        assert_eq!(owners.len(), 1, "violation without a single coverage entry: {v:?}");
+        let expected = if v.constraint.contains("Pattern") { "https://lab.example/r#RecordShape" } else { "https://lab.example/billing#RecordShape" };
+        assert_eq!(owners[0].iri.as_deref(), Some(expected), "{v:?}");
+    }
+    Ok(())
+}

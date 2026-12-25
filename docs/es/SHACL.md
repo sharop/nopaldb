@@ -133,7 +133,8 @@ aparece), en el orden de carga:
 
 | Campo | |
 |---|---|
-| `shape`, `iri` | Qué shape (el mismo nombre que `shape_name`). |
+| `shape_id` | El id de la shape, el mismo `shape_id` que llevan sus violaciones de nivel superior: cruce cobertura y violaciones por él, no por el nombre. Solo vale dentro de un informe (una shape de Turtle recibe un id nuevo en cada carga), y una violación dentro de `nested` puede llevar el id de una rama en línea, que no tiene entrada. |
+| `shape`, `iri` | Qué shape (el mismo nombre que `shape_name`; legible, no único). |
 | `targets` | Targets declarados. Cero: una shape de Turtle que solo existe para que otra la use (`sh:node`, `sh:or`); una shape de Rust sin targets ni IRI valida todos los nodos. |
 | `focus_nodes` | Nodos distintos que esos targets alcanzaron y que se validaron. |
 | `constraints` | Sus constraints, incluidas las ramas en línea de los combinadores, contadas como `ShapesReport::constraints`. Sumadas dan ese total menos las de las shapes desactivadas: la diferencia es lo cargado y no ejecutado. |
@@ -142,7 +143,8 @@ Una shape con `targets > 0` y `focus_nodes == 0` no comprobó nada: un
 `sh:targetClass` sin instancias, o que nombra una clase que los datos no usan.
 No es violación ni nota, porque una clase vacía suele ser legítima; si se
 esperaban nodos lo decide quien llama. En Python, `validate_shapes` devuelve
-la misma lista en `coverage`.
+la misma lista en `coverage`, y cada violación y cada entrada de cobertura
+llevan `shape_id` como texto.
 
 ## Shapes desde Rust
 
