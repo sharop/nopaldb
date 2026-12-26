@@ -213,6 +213,8 @@ Arithmetic, the same in every clause and every execution path:
 - `null` in arithmetic gives `null`; over a missing property there is no value,
   and a comparison with it is false.
 - Numbers compare by value: `3 = 3.0` is true, as `3 <= 3.0` already was.
+  The comparison is exact, also past 2^53 (0.11.20). A stored `NaN` is equal
+  only to a `NaN` and greater than every number.
 - `not` is two-valued: `not r.region = "south"` is also true for a recipe
   without `region`.
 

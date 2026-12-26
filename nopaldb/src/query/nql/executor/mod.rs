@@ -3771,10 +3771,8 @@ impl<'a> Executor<'a> {
 
     /// La clave de unión de cada ligadura de un lado. Una ligadura sin
     /// clave (una propiedad que falta) no puede cumplir la igualdad: queda
-    /// en `None`. `Ok(None)` si algún valor no se puede agrupar (un `NaN`,
-    /// que `=` iguala a cualquier entero), si la expresión de un lado da
-    /// error (`p.x / 0`) o falta una variable común: la unión vuelve al
-    /// ciclo anidado.
+    /// en `None`. `Ok(None)` si la expresión de un lado da error (`p.x / 0`)
+    /// o falta una variable común: la unión vuelve al ciclo anidado.
     ///
     /// El error no se propaga aquí porque la clave se calcula sobre filas
     /// que el `where` todavía no filtró: con `(a.x = 9 or p.x = 9) and
@@ -3809,10 +3807,7 @@ impl<'a> Executor<'a> {
                         out.push(None);
                         continue 'rows;
                     }
-                    Ok(Some(v)) => match JoinKey::of(&v) {
-                        Some(k) => key.push(k),
-                        None => return Ok(None),
-                    },
+                    Ok(Some(v)) => key.push(JoinKey::of(&v)),
                 }
             }
             out.push(Some(key));
@@ -8653,8 +8648,12 @@ impl<'q> JoinKeys<'q> {
 /// Una parte de la clave de unión. Solo agrupa: dos valores que `=` da por
 /// iguales ([`value_ops::equal`]) tienen la misma clave, y los pares de un
 /// grupo se comprueban después con el `where`. Los números van por su valor
-/// en `f64`, que es como `=` compara un entero con un decimal (`3 = 3.0`);
-/// los objetos van todos al mismo grupo.
+/// en `f64`: un entero igual a un decimal cabe exacto en un `f64` (`3 = 3.0`
+/// da la misma clave), y dos enteros grandes que redondean al mismo `f64`
+/// comparten grupo sin ser iguales, lo que el `where` resuelve. Todo `NaN`
+/// va a un grupo, porque solo es igual a otro `NaN` (#538); hasta 0.11.19
+/// `=` lo daba igual a todo entero y la unión volvía al ciclo anidado. Los
+/// objetos van todos al mismo grupo.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum JoinKey {
     Node(NodeId),
@@ -8669,20 +8668,26 @@ enum JoinKey {
 }
 
 impl JoinKey {
-    /// `None` para un `NaN`: `=` lo iguala a cualquier entero, así que no
-    /// tiene un grupo.
-    fn of(value: &PropertyValue) -> Option<Self> {
-        let number = |f: f64| (!f.is_nan()).then(|| JoinKey::Number(if f == 0.0 { 0 } else { f.to_bits() }));
-        Some(match value {
+    fn of(value: &PropertyValue) -> Self {
+        let number = |f: f64| {
+            JoinKey::Number(if f.is_nan() {
+                f64::NAN.to_bits()
+            } else if f == 0.0 {
+                0
+            } else {
+                f.to_bits()
+            })
+        };
+        match value {
             PropertyValue::Null => JoinKey::Null,
             PropertyValue::Bool(b) => JoinKey::Bool(*b),
-            PropertyValue::Int(i) => number(*i as f64)?,
-            PropertyValue::Float(f) => number(*f)?,
+            PropertyValue::Int(i) => number(*i as f64),
+            PropertyValue::Float(f) => number(*f),
             PropertyValue::String(s) => JoinKey::String(s.clone()),
             PropertyValue::Bytes(b) => JoinKey::Bytes(b.clone()),
-            PropertyValue::List(items) => JoinKey::List(items.iter().map(JoinKey::of).collect::<Option<_>>()?),
+            PropertyValue::List(items) => JoinKey::List(items.iter().map(JoinKey::of).collect()),
             PropertyValue::Object(_) => JoinKey::Object,
-        })
+        }
     }
 }
 

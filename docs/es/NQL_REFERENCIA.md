@@ -216,7 +216,8 @@ La aritmética es la misma en toda cláusula y por toda ruta de ejecución:
 - `null` en aritmética da `null`; sobre una propiedad que no existe no hay
   valor, y una comparación con él es falsa.
 - Los números se comparan por valor: `3 = 3.0` es verdadero, como ya lo era
-  `3 <= 3.0`.
+  `3 <= 3.0`. La comparación es exacta, también por encima de 2^53 (0.11.20).
+  Un `NaN` guardado solo es igual a otro `NaN` y es mayor que todo número.
 - `not` es de dos valores: `not r.region = "sur"` también es verdadero para una
   receta sin `region`.
 

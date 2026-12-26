@@ -284,6 +284,29 @@ impl Hash for PropertyValue {
     }
 }
 
+/// `a` frente a `b` por su valor exacto, con la regla de dos `Float`: un
+/// `NaN` es mayor que todo número (#538). Hasta 0.11.19 se comparaba
+/// `a as f64` con `b`, que redondea por encima de 2^53 (2^53 + 1 salía igual
+/// a `2^53.0`, como 2^53, #539) y daba un `NaN` igual a todo entero (el
+/// `partial_cmp` sin respuesta caía en `Equal`): el orden no era transitivo.
+///
+/// No se compara en `f64` ni en `i128` a ciegas: un `f64` entero puede pasar
+/// de 2^127. Fuera de [-2^63, 2^63) el decimal es mayor o menor que todo
+/// `i64`; dentro, su parte entera cabe en un `i64` y, si empata con `a`,
+/// decide la parte fraccionaria.
+fn int_float_cmp(a: i64, b: f64) -> Ordering {
+    // 2^63, exacto en `f64`.
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    if b.is_nan() || b >= TWO_63 {
+        return Ordering::Less;
+    }
+    if b < -TWO_63 {
+        return Ordering::Greater;
+    }
+    let whole = b.trunc();
+    a.cmp(&(whole as i64)).then_with(|| 0.0.partial_cmp(&(b - whole)).unwrap_or(Ordering::Equal))
+}
+
 // Implementar PartialOrd (para BTree)
 impl PartialOrd for PropertyValue {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
@@ -319,15 +342,10 @@ impl Ord for PropertyValue {
                 }
             }
 
-            // Coerción numérica Int↔Float — evita que type_rank ordene valores numéricos
-            // cruzados incorrectamente (e.g. Float(500_000.0) > Int(900_000) sería true
-            // por type_rank pero false por valor numérico).
-            (PropertyValue::Int(a), PropertyValue::Float(b)) => {
-                (*a as f64).partial_cmp(b).unwrap_or(Ordering::Equal)
-            }
-            (PropertyValue::Float(a), PropertyValue::Int(b)) => {
-                a.partial_cmp(&(*b as f64)).unwrap_or(Ordering::Equal)
-            }
+            // Int↔Float por valor, de forma exacta (`int_float_cmp`): sin eso
+            // `type_rank` ordenaría `Float(500_000.0)` después de `Int(900_000)`.
+            (PropertyValue::Int(a), PropertyValue::Float(b)) => int_float_cmp(*a, *b),
+            (PropertyValue::Float(a), PropertyValue::Int(b)) => int_float_cmp(*b, *a).reverse(),
 
             // String
             (PropertyValue::String(a), PropertyValue::String(b)) => a.cmp(b),
