@@ -49,7 +49,10 @@ pub struct EdgeFilter {
 }
 
 /// Valores permitidos de una propiedad: texto y enteros con hash, el resto
-/// en una lista (ver el doc del módulo).
+/// en una lista (ver el doc del módulo). Se guardan y se buscan en su forma
+/// canónica (`PropertyValue::canonical`), así que comparan por valor, como el
+/// `=` de NQL: `3` deja pasar una arista con `3.0` (#540). Hasta 0.11.19
+/// comparaban por tipo.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct ValueSet {
     strings: HashSet<String>,
@@ -61,7 +64,7 @@ impl FromIterator<PropertyValue> for ValueSet {
     fn from_iter<I: IntoIterator<Item = PropertyValue>>(iter: I) -> Self {
         let mut set = ValueSet::default();
         for v in iter {
-            match v {
+            match v.canonical() {
                 PropertyValue::String(s) => {
                     set.strings.insert(s);
                 }
@@ -84,7 +87,10 @@ impl ValueSet {
         match v {
             PropertyValue::String(s) => self.strings.contains(s),
             PropertyValue::Int(i) => self.ints.contains(i),
-            other => self.others.contains(other),
+            other => match other.canonical() {
+                PropertyValue::Int(i) => self.ints.contains(&i),
+                canonical => self.others.contains(&canonical),
+            },
         }
     }
 }
@@ -175,20 +181,24 @@ mod tests {
     }
 
     #[test]
-    fn property_in_uses_exact_equality() {
+    fn property_in_compares_numbers_by_value() {
+        // NQL's `=` (#540): `1` is `1.0`; until 0.11.19 they were two values.
         let e = edge(&[("n", PropertyValue::Int(1))]);
         assert!(EdgeFilter::property_in("n", [PropertyValue::Int(1)]).matches(&e));
-        assert!(!EdgeFilter::property_in("n", [PropertyValue::Float(1.0)]).matches(&e));
+        assert!(EdgeFilter::property_in("n", [PropertyValue::Float(1.0)]).matches(&e));
+        assert!(!EdgeFilter::property_in("n", [PropertyValue::Float(1.5)]).matches(&e));
     }
 
     #[test]
-    fn value_set_keeps_exact_equality_across_types() {
+    fn value_set_compares_by_value_across_types() {
         let f = EdgeFilter::property_in(
             "v",
             [
                 PropertyValue::String("1".into()),
                 PropertyValue::Int(2),
                 PropertyValue::Float(3.0),
+                PropertyValue::Float(-0.0),
+                PropertyValue::Float(4.5),
                 PropertyValue::Bool(true),
                 PropertyValue::List(vec![PropertyValue::Int(4)]),
             ],
@@ -197,13 +207,17 @@ mod tests {
         assert!(pass(PropertyValue::String("1".into())));
         assert!(!pass(PropertyValue::Int(1)), "\"1\" is not 1");
         assert!(pass(PropertyValue::Int(2)));
-        assert!(!pass(PropertyValue::Float(2.0)), "2 is not 2.0");
+        assert!(pass(PropertyValue::Float(2.0)), "2 is 2.0");
         assert!(!pass(PropertyValue::String("2".into())));
         assert!(pass(PropertyValue::Float(3.0)));
-        assert!(!pass(PropertyValue::Int(3)));
+        assert!(pass(PropertyValue::Int(3)), "3.0 is 3");
+        assert!(pass(PropertyValue::Int(0)), "-0.0 is 0");
+        assert!(pass(PropertyValue::Float(4.5)));
+        assert!(!pass(PropertyValue::Int(4)));
         assert!(pass(PropertyValue::Bool(true)));
         assert!(!pass(PropertyValue::Bool(false)));
         assert!(pass(PropertyValue::List(vec![PropertyValue::Int(4)])));
+        assert!(pass(PropertyValue::List(vec![PropertyValue::Float(4.0)])), "[4] is [4.0]");
         assert!(!pass(PropertyValue::Null));
     }
 

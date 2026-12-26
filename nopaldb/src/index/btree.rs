@@ -10,16 +10,12 @@ use std::ops::Bound;
 
 /// B-Tree index - O(log N + k) range queries
 ///
-/// ⚠️ Hazard conocido con claves numéricas heterogéneas: el `Ord` de
-/// `PropertyValue` coerciona `Int`↔`Float` (`Int(1).cmp(&Float(1.0)) ==
-/// Equal`) pero su `PartialEq` derivado NO (`Int(1) != Float(1.0)`), y
-/// `BTreeMap` exige `Ord` consistente con `Eq`. Consecuencia: si una misma
-/// propiedad mezcla `Int(1)` y `Float(1.0)`, ambas caen en el bucket del
-/// primero que se insertó (comportamiento pinneado en
-/// `test_heterogeneous_numeric_keys_merge_pinned`). El fix real —
-/// normalización canónica de claves numéricas al insertar — es un cambio
-/// de comportamiento registrado como ítem aparte en el roadmap; mientras
-/// tanto, no mezclar tipos numéricos en una propiedad indexada con BTree.
+/// The keys are [`PropertyValue::canonical`] (#540): `Int(1)` and
+/// `Float(1.0)` share one bucket under `Int(1)`, whatever came first. The
+/// `Ord` of `PropertyValue` already put them together, but its `PartialEq`
+/// does not (`Int(1) != Float(1.0)`), and until 0.11.19 the bucket kept the
+/// key of the first value inserted. The canonical form keeps the order, so
+/// ranges are unchanged.
 pub struct BTreeIndex {
     /// Ordered map from property value to list of node IDs
     map: BTreeMap<PropertyValue, Vec<NodeId>>,
@@ -56,7 +52,7 @@ impl BTreeIndex {
 impl Index for BTreeIndex {
     fn insert(&mut self, value: PropertyValue, node_id: NodeId) -> Result<()> {
         // Idempotente por (valor, nodo) — ver la nota equivalente en HashIndex.
-        let nodes = self.map.entry(value).or_default();
+        let nodes = self.map.entry(value.canonical()).or_default();
         if !nodes.contains(&node_id) {
             nodes.push(node_id);
         }
@@ -246,23 +242,29 @@ mod tests {
     }
 
     #[test]
-    fn test_heterogeneous_numeric_keys_merge_pinned() {
-        // Pin del hazard documentado en el struct: Ord coerciona Int↔Float
-        // pero Eq no; BTreeMap fusiona Int(1) y Float(1.0) en el bucket del
-        // primero insertado. Si este test cambia, el fix de normalización
-        // canónica llegó — actualizar el doc del struct y el roadmap.
-        let mut index = BTreeIndex::new();
-        let a = uuid::Uuid::new_v4();
-        let b = uuid::Uuid::new_v4();
-        index.insert(PropertyValue::Int(1), a).unwrap();
-        index.insert(PropertyValue::Float(1.0), b).unwrap();
-
-        // Un solo bucket (bajo la clave Int(1) que llegó primero)…
-        assert_eq!(index.size(), 1);
-        // …y la búsqueda por CUALQUIERA de las dos formas regresa ambos.
-        let by_float = index.query(&IndexQuery::Equals(PropertyValue::Float(1.0))).unwrap();
-        assert_eq!(by_float.len(), 2);
-        assert!(by_float.contains(&a) && by_float.contains(&b));
+    fn numeric_keys_share_a_canonical_bucket() {
+        // `Int(1)` and `Float(1.0)` are one key, `Int(1)`, in either order of
+        // insertion (#540); a lookup by either finds both.
+        for float_first in [false, true] {
+            let mut index = BTreeIndex::new();
+            let a = uuid::Uuid::new_v4();
+            let b = uuid::Uuid::new_v4();
+            if float_first {
+                index.insert(PropertyValue::Float(1.0), b).unwrap();
+                index.insert(PropertyValue::Int(1), a).unwrap();
+            } else {
+                index.insert(PropertyValue::Int(1), a).unwrap();
+                index.insert(PropertyValue::Float(1.0), b).unwrap();
+            }
+            assert_eq!(index.size(), 1);
+            assert_eq!(index.duplicate_values()[0].0, PropertyValue::Int(1));
+            for key in [PropertyValue::Int(1), PropertyValue::Float(1.0)] {
+                let found = index.query(&IndexQuery::Equals(key)).unwrap();
+                assert!(found.len() == 2 && found.contains(&a) && found.contains(&b));
+            }
+            index.remove(&PropertyValue::Float(1.0), b).unwrap();
+            assert_eq!(index.query(&IndexQuery::Equals(PropertyValue::Int(1))).unwrap(), vec![a]);
+        }
     }
 
     #[test]

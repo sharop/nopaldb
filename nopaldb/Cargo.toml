@@ -324,6 +324,10 @@ name = "nql_similar_to_escalation_test"
 required-features = ["embeddings-index"]
 
 [[test]]
+name = "nql_equality_by_value_search_test"
+required-features = ["embeddings-index"]
+
+[[test]]
 name = "nql_score_test"
 required-features = ["hybrid"]
 

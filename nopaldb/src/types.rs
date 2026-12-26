@@ -244,6 +244,88 @@ impl PropertyValue {
 }
 
 impl PropertyValue {
+    /// Igualdad por valor, la del `=` de NQL (#269, #540): los números por su
+    /// valor exacto (`3` es `3.0`, `0` es `-0.0`, un `NaN` es otro `NaN`), las
+    /// listas elemento a elemento con la misma regla, lo demás como está
+    /// guardado (`"3"` no es `3`). El `==` de `PropertyValue` distingue el tipo
+    /// (`Int(3) != Float(3.0)`) y se queda así: lo usan `Hash` y la
+    /// serialización.
+    pub fn same_value(&self, other: &PropertyValue) -> bool {
+        use PropertyValue::{Float, Int, List};
+        match (self, other) {
+            (Int(_) | Float(_), Int(_) | Float(_)) => self.cmp(other) == Ordering::Equal,
+            (List(a), List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same_value(y)),
+            _ => self == other,
+        }
+    }
+
+    /// Una forma única por valor: dos valores son [`same_value`] si y solo si
+    /// sus formas canónicas son `==`. Un decimal entero que cabe en un `i64`
+    /// pasa a `Int` (`3.0` → `3`, `-0.0` → `0`), todo `NaN` al mismo `NaN`, y
+    /// las listas elemento a elemento. La usan los índices de usuario (hash y
+    /// btree) como clave, para que buscar `3` encuentre también `3.0` (#540).
+    ///
+    /// [`same_value`]: PropertyValue::same_value
+    pub(crate) fn canonical(&self) -> PropertyValue {
+        match self {
+            PropertyValue::Float(f) if f.is_nan() => PropertyValue::Float(f64::NAN),
+            PropertyValue::Float(f) => match exact_int(*f) {
+                Some(i) => PropertyValue::Int(i),
+                None => PropertyValue::Float(*f),
+            },
+            PropertyValue::List(items) => PropertyValue::List(items.iter().map(PropertyValue::canonical).collect()),
+            other => other.clone(),
+        }
+    }
+
+    /// Los valores guardables que son [`same_value`] que `self`, para buscar
+    /// en un índice que distingue el tipo (el de propiedades del
+    /// almacenamiento): `3` → `[3, 3.0]`, `0` → `[0, 0.0, -0.0]`, `3.5` →
+    /// `[3.5]`. `None` cuando no se pueden enumerar: un `NaN` (cada patrón de
+    /// bits es otro valor guardado) o una lista con números; quien llama lee
+    /// los nodos y compara con [`same_value`].
+    ///
+    /// [`same_value`]: PropertyValue::same_value
+    pub(crate) fn numeric_twins(&self) -> Option<Vec<PropertyValue>> {
+        let ints_and_floats = |i: i64| {
+            let mut out = vec![PropertyValue::Int(i)];
+            let f = i as f64;
+            if exact_int(f) == Some(i) {
+                out.push(PropertyValue::Float(f));
+                if i == 0 {
+                    out.push(PropertyValue::Float(-0.0));
+                }
+            }
+            out
+        };
+        match self {
+            PropertyValue::Int(i) => Some(ints_and_floats(*i)),
+            PropertyValue::Float(f) if f.is_nan() => None,
+            PropertyValue::Float(f) => Some(match exact_int(*f) {
+                Some(i) => ints_and_floats(i),
+                None => vec![PropertyValue::Float(*f)],
+            }),
+            PropertyValue::List(items) if items.iter().any(contains_number) => None,
+            other => Some(vec![other.clone()]),
+        }
+    }
+}
+
+/// El `i64` igual a `f`, si lo hay: `f` entero y dentro de [-2^63, 2^63).
+fn exact_int(f: f64) -> Option<i64> {
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    (f.fract() == 0.0 && (-TWO_63..TWO_63).contains(&f)).then_some(f as i64)
+}
+
+fn contains_number(v: &PropertyValue) -> bool {
+    match v {
+        PropertyValue::Int(_) | PropertyValue::Float(_) => true,
+        PropertyValue::List(items) => items.iter().any(contains_number),
+        _ => false,
+    }
+}
+
+impl PropertyValue {
     /// Rango de tipo para ordenamiento cross-variant.
     fn type_rank(&self) -> u8 {
         match self {
@@ -949,6 +1031,74 @@ mod tests {
                 assert_eq!(roles[0].1, id);
             } else {
                 panic!("Expected NaryRole");
+            }
+        }
+    }
+
+    mod equality_by_value {
+        use crate::types::PropertyValue;
+        use proptest::prelude::*;
+
+        const TWO_53: i64 = 1 << 53;
+
+        fn number() -> impl Strategy<Value = PropertyValue> {
+            let ints = prop_oneof![
+                -4i64..4,
+                (-3i64..3).prop_map(|d| TWO_53 + d),
+                prop::sample::select(vec![i64::MAX, i64::MIN]),
+                any::<i64>(),
+            ];
+            let floats = prop_oneof![
+                (-8i64..8).prop_map(|d| d as f64 / 2.0),
+                (-3i64..3).prop_map(|d| (TWO_53 + d) as f64),
+                prop::sample::select(vec![
+                    -0.0,
+                    f64::NAN,
+                    f64::from_bits(0x7ff8_0000_0000_0001),
+                    f64::INFINITY,
+                    9_223_372_036_854_775_808.0,
+                    -9_223_372_036_854_775_808.0,
+                ]),
+                any::<f64>(),
+            ];
+            prop_oneof![ints.prop_map(PropertyValue::Int), floats.prop_map(PropertyValue::Float)]
+        }
+
+        fn value() -> impl Strategy<Value = PropertyValue> {
+            prop_oneof![
+                4 => number(),
+                1 => prop::sample::select(vec!["3", "0", "a"]).prop_map(|s| PropertyValue::String(s.into())),
+                1 => prop::collection::vec(number(), 0..3).prop_map(PropertyValue::List),
+                1 => Just(PropertyValue::Null),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(4096))]
+
+            /// Two values are equal by value exactly when their canonical
+            /// forms are `==`, the key the user indexes use (#540). A `NaN`
+            /// is not `==` to itself, so the canonical form is compared by
+            /// its `Debug` (the hash index keeps `NaN` apart).
+            #[test]
+            fn same_value_is_equality_of_canonical_forms(a in value(), b in value()) {
+                let (ca, cb) = (a.canonical(), b.canonical());
+                prop_assert_eq!(a.same_value(&b), format!("{ca:?}") == format!("{cb:?}"), "{:?} {:?}", a, b);
+                prop_assert_eq!(a.same_value(&b), b.same_value(&a));
+                prop_assert!(ca.same_value(&a));
+            }
+
+            /// The twins of a value are equal to it by value, and every
+            /// stored number equal to it is one of them (`==`, as the
+            /// storage index keys them).
+            #[test]
+            fn numeric_twins_are_exactly_the_equal_values(a in value(), b in value()) {
+                if let Some(twins) = a.numeric_twins() {
+                    prop_assert!(twins.iter().all(|t| t.same_value(&a)), "{:?} {:?}", a, twins);
+                    if b.same_value(&a) {
+                        prop_assert!(twins.contains(&b), "{:?} missing from the twins of {:?}: {:?}", b, a, twins);
+                    }
+                }
             }
         }
     }

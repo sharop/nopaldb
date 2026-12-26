@@ -695,7 +695,7 @@ impl<'a> WriteExecutor<'a> {
                 };
                 nodes.retain(|n| {
                     rule.admits_pattern(node_pattern, n)
-                        && node_pattern.properties.iter().all(|(k, v)| n.properties.get(k) == Some(v))
+                        && node_pattern.properties.iter().all(|(k, v)| n.properties.get(k).is_some_and(|x| x.same_value(v)))
                 });
                 Ok(nodes)
             }

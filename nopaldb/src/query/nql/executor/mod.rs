@@ -1249,7 +1249,7 @@ impl<'a> Executor<'a> {
                     .unwrap_or_default();
                 let nodes: Vec<Node> = nodes
                     .into_iter()
-                    .filter(|n| inline_props.iter().all(|(k, v)| n.properties.get(k) == Some(v)))
+                    .filter(|n| inline_props.iter().all(|(k, v)| n.properties.get(k).is_some_and(|x| x.same_value(v))))
                     .collect();
                 Box::new(operators::VecNodesStream::new(nodes))
             }
@@ -1596,7 +1596,7 @@ impl<'a> Executor<'a> {
                         let props = node_pattern.properties.clone();
                         stream = Box::new(operators::FilterNodesStream::new(
                             stream,
-                            move |node| Ok(props.iter().all(|(k, v)| node.properties.get(k) == Some(v))),
+                            move |node| Ok(props.iter().all(|(k, v)| node.properties.get(k).is_some_and(|x| x.same_value(v)))),
                         ));
                     }
                     Ok(self.scoped_nodes(stream))
@@ -1984,7 +1984,7 @@ impl<'a> Executor<'a> {
             let props = source_pattern.properties.clone();
             source_stream = Box::new(operators::FilterNodesStream::new(
                 source_stream,
-                move |node| Ok(props.iter().all(|(k, v)| node.properties.get(k) == Some(v))),
+                move |node| Ok(props.iter().all(|(k, v)| node.properties.get(k).is_some_and(|x| x.same_value(v)))),
             ));
         }
 
@@ -3462,7 +3462,7 @@ impl<'a> Executor<'a> {
                 // Propiedades inline de la arista, `-[:T {w: 1}]->`. Hasta
                 // 0.8.3 este salto no las miraba (un salto y los
                 // cuantificadores sí).
-                if rel.properties.iter().any(|(k, v)| edge.properties.get(k) != Some(v)) {
+                if rel.properties.iter().any(|(k, v)| !edge.properties.get(k).is_some_and(|x| x.same_value(v))) {
                     continue;
                 }
 
@@ -3591,7 +3591,7 @@ impl<'a> Executor<'a> {
                     let mut props_ok = true;
                     for (key, expected) in &rel.properties {
                         match edge.properties.get(key) {
-                            Some(actual) if actual == expected => {}
+                            Some(actual) if actual.same_value(expected) => {}
                             _ => { props_ok = false; break; }
                         }
                     }
@@ -3889,7 +3889,7 @@ impl<'a> Executor<'a> {
 
         for (key, expected) in &pattern.properties {
             match node.properties.get(key) {
-                Some(actual) if actual == expected => {}
+                Some(actual) if actual.same_value(expected) => {}
                 _ => return false,
             }
         }
