@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   el par, solo una falsa, y el `where` completo, que se vuelve a aplicar al
   final, da el error si una fila llega a él. Una clave que falla devuelve la
   unión al ciclo anidado, como ya pasaba con un `NaN`.
+- **Un agregado sin filas da una fila también en un salto (#364).**
+  `find count(*) from (r:Receta)-[:EN]->(c:Cocina) where r.porciones > 100`
+  no devolvía ninguna fila; los caminos de nodos, de varios saltos y de varios
+  patrones ya daban una con `count(*)` = 0. Ahora el de un salto también:
+  `count` y `sum` son 0 y `avg`, `min` y `max` nulos. Con `group by`, o con
+  propiedades junto al agregado, sin filas sigue sin haber grupos ni filas.
 
 ### Documentation
 - **El contrato de errores del `where` (#535).** `docs/NQL_SEMANTICS.md` §3
@@ -41,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fila, si la consulta debe terminar bien, debe fallar o puede hacer
   cualquiera de las dos, y lo comprueba con divisiones que fallan en una o en
   varias variables.
+- **Agregados sin filas por todos los caminos (#364).**
+  `nql_aggregation_semantics_test::no_rows_give_one_row_without_keys_by_every_path`
+  vacía cada camino (nodos, un salto, dos saltos, varios patrones) con un
+  `where` y con una etiqueta que no existe, con y sin claves.
 
 ## [0.11.19] - 2026-12-26
 
