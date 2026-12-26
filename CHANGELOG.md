@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **La unión de varios patrones ya no falla por filas que el `where` descarta
+  (#535).** En `from (p)<-[:T]-(a), (a)-[:T]->(q) where (a.x = 9 or
+  p.x = 9) and q.x = p.x / 0`, la clave de la unión por hash se calculaba sobre
+  todas las filas antes de aplicar el `where`, y la división entre cero era la
+  respuesta. La misma consulta escrita como una cadena terminaba bien y vacía.
+  Con tres patrones fallaba también sin clave: una parte que espera al último
+  patrón no llegaba a descartar la fila. Ahora una parte que falla no descarta
+  el par, solo una falsa, y el `where` completo, que se vuelve a aplicar al
+  final, da el error si una fila llega a él. Una clave que falla devuelve la
+  unión al ciclo anidado, como ya pasaba con un `NaN`.
+
+### Documentation
+- **El contrato de errores del `where` (#535).** `docs/NQL_SEMANTICS.md` §3
+  dice ahora qué se garantiza cuando una conjunción puede fallar: el orden de
+  evaluación no está especificado, y una optimización puede hacer desaparecer
+  un error, nunca aparecer donde la evaluación de izquierda a derecha termina
+  bien. El contrato 5b lo cita como su única excepción.
+- **Una arista puede ligarse a dos variables del mismo patrón.** §1 lo dice con
+  el caso de tres aristas paralelas (3 × 3 = 9) y cómo emparejar nodos
+  distintos. Es una diferencia con Cypher.
+- Se corrige «Comparisons and values», que todavía decía que `3 = 3.0` es
+  falso; desde #269 los números se comparan por valor.
+
+### Testing
+- **Dos saltos por un nodo compartido contra fuerza bruta (#535).**
+  `nql_pattern_properties_test` compara `(p)<-(a)->(q)` y `(a)->(m)<-(z)`,
+  como cadena y como dos patrones, con condiciones entre los extremos y
+  valores enteros y decimales del mismo número. Un segundo test calcula, por
+  fila, si la consulta debe terminar bien, debe fallar o puede hacer
+  cualquiera de las dos, y lo comprueba con divisiones que fallan en una o en
+  varias variables.
+
 ## [0.11.19] - 2026-12-26
 
 ### Added

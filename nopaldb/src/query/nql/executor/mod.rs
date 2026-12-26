@@ -3744,8 +3744,14 @@ impl<'a> Executor<'a> {
             merged.edge_vars.entry(var.clone()).or_insert_with(|| edge.clone());
         }
 
+        // Una parte que falla no descarta la fila; solo una falsa
+        // (docs/NQL_SEMANTICS.md §3, *Errors*). De izquierda a derecha, una
+        // parte anterior que todavía no se aplicó, porque espera a otro
+        // patrón, puede ser falsa y descartar la fila antes del error. Si
+        // ninguna parte de la fila es falsa, el `where` completo, que se
+        // vuelve a aplicar al final, llega al error y lo devuelve.
         for f in step.filters {
-            if !self.evaluate_linear_pattern_condition(&merged, f)? {
+            if matches!(self.evaluate_linear_pattern_condition(&merged, f), Ok(false)) {
                 return Ok(true);
             }
         }
@@ -3766,8 +3772,16 @@ impl<'a> Executor<'a> {
     /// La clave de unión de cada ligadura de un lado. Una ligadura sin
     /// clave (una propiedad que falta) no puede cumplir la igualdad: queda
     /// en `None`. `Ok(None)` si algún valor no se puede agrupar (un `NaN`,
-    /// que `=` iguala a cualquier entero) o falta una variable común: la
-    /// unión vuelve al ciclo anidado.
+    /// que `=` iguala a cualquier entero), si la expresión de un lado da
+    /// error (`p.x / 0`) o falta una variable común: la unión vuelve al
+    /// ciclo anidado.
+    ///
+    /// El error no se propaga aquí porque la clave se calcula sobre filas
+    /// que el `where` todavía no filtró: con `(a.x = 9 or p.x = 9) and
+    /// q.x = p.x / 0` ninguna fila llega a evaluar la división, y la misma
+    /// consulta en un solo patrón termina bien. En el ciclo anidado cada par
+    /// pasa por `push_joined`, y el error aparece solo si una fila lo
+    /// alcanza (docs/NQL_SEMANTICS.md, contrato 5b).
     fn join_keys_of(
         &self,
         bindings: &[LinearPatternBinding],
@@ -3789,12 +3803,13 @@ impl<'a> Executor<'a> {
                     Side::Left => left,
                     Side::Right => right,
                 };
-                match self.evaluate_linear_pattern_expression(binding, expr)? {
-                    None => {
+                match self.evaluate_linear_pattern_expression(binding, expr) {
+                    Err(_) => return Ok(None),
+                    Ok(None) => {
                         out.push(None);
                         continue 'rows;
                     }
-                    Some(v) => match JoinKey::of(&v) {
+                    Ok(Some(v)) => match JoinKey::of(&v) {
                         Some(k) => key.push(k),
                         None => return Ok(None),
                     },

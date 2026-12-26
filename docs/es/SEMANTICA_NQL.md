@@ -10,6 +10,7 @@ Un patrón `(a:L1)-[r:T]->(b:L2)` produce una **vinculación** por cada coincide
 
 - Dos caminos distintos dan dos filas, aunque terminen en el mismo nodo. `c1 -MENTIONS-> e1 -RELATED-> f` y `c1 -MENTIONS-> e2 -RELATED-> f` son dos filas `(c1, f)`.
 - Las aristas paralelas dan una fila cada una.
+- Dos variables de un patrón pueden ligar la misma arista: un patrón casa aristas, no aristas distintas. `(a)-[:T]->(m)<-[:T]-(z)` da una fila con `a` y `z` en el mismo nodo por la misma arista, así que un nodo con tres aristas `T` hacia `m` se empareja consigo mismo 3 × 3 = 9 veces. Para emparejar nodos distintos escribe `where a.name < z.name` (o `a.id < z.id`), que además deja cada par sin orden una sola vez. Eso vale para los saltos fijos de un patrón y para los patrones de un `from`. Un salto cuantificado (`-[:T]->{1,3}`) es distinto: sigue caminos simples, que nunca pasan dos veces por un nodo, así que tampoco usan dos veces una arista. Cypher no liga una relación dos veces en un `MATCH`. Lo prueban `nql_pattern_properties_test::shared_node_two_hops_match_brute_force` y `parallel_edges_into_a_shared_node_count_every_pair_of_edges`.
 - `distinct` quita filas **proyectadas** repetidas. Compara las columnas del `find`, no los nodos que hay detrás.
 - Una fila tiene exactamente las columnas del `find` (desde 0.10.3, #331): el alias cuando lo hay (`find n.nombre as j` es solo la columna `j`), `var.id`, `var.label` y cada propiedad con `all(var)`, todas las claves con `*`. Hasta 0.10.2 una propiedad con alias conservaba también su clave original, `group by` y los algoritmos por nodo añadían `n.id`, y `all(n)` en una consulta de un solo nodo daba filas vacías. Lo prueba `nql_projection_columns_test`.
 - El esquema (nombres, orden, columnas de `*`) sale del `find`, no de la ruta que ejecuta la consulta (#335): una columna por proyección en su orden, con el alias o el texto de la expresión como nombre (`count(*)`, `degree(n)`), `*` expandido a `var.id`, `var.label` y las propiedades ordenadas; un nombre repetido, una columna fuera del `group by` y un agregado en `order by` que no se proyecta son errores. Hasta 0.10.3 `count(*)` era la columna `count`, `group by` reordenaba las columnas, y un alias repetido o una columna sin agrupar se perdían sin error. Lo prueba `nql_result_schema_test`, que compara las columnas con y sin índice y con `at timestamp`.
@@ -79,6 +80,14 @@ Una consulta se evalúa como si siguiera este orden:
 
 Un ejecutor puede adelantar pasos cuando eso no puede cambiar el resultado. Por ejemplo, aplica los predicados de una sola variable al expandir (contrato 5b), o deja de leer antes cuando hay `limit` y no hay ni `distinct` ni `order by`.
 
+**Errores.** El orden en que se evalúan las conjunciones del `where` no está especificado, como en SQL. Una conjunción puede fallar (`p.x / 0`, un desbordamiento, `"3" + 1`), y eso es un error con nombre. Lo que se garantiza:
+
+- Si al evaluar el `and` de primer nivel de cada fila de izquierda a derecha, parando en la primera conjunción falsa, no se llega a ningún fallo, la consulta no falla.
+- Si una fila tiene una conjunción que falla y ninguna falsa, la consulta falla, salvo que deje de leer antes de esa fila (un `limit` sin `distinct` ni `order by`, como arriba).
+- Si cada fila que llega a un fallo de izquierda a derecha tiene además una conjunción falsa, la consulta puede fallar o dar las filas que pasan: un ejecutor que aplica primero la conjunción falsa descarta la fila antes del fallo. Así, una optimización puede hacer desaparecer un error, nunca aparecer.
+
+Lo prueban `nql_pattern_properties_test::errors_never_appear_where_left_to_right_succeeds`, que calcula los tres resultados por fila sobre una cadena, dos patrones y tres, y `a_deferred_failure_does_not_shorten_limit`.
+
 Qué es exacto y qué es aproximado se informa, no se oculta. `search_hybrid_explain` y las columnas de explicación dicen qué rama vectorial corrió (`exact_over_allowed`, `exact_index`, `hnsw_filtered`, `label_checked`, `unfiltered`) y si fue exacta (`vector_exact`). Ver [HYBRID_SEARCH.md § How the vector path applies the filter](../HYBRID_SEARCH.md#how-the-vector-path-applies-the-filter).
 
 Lo comprueban:
@@ -102,7 +111,7 @@ Lo comprueban:
 ## 5. Contrato de corrección: lo que toda optimización preserva
 
 a. **Seguridad del filtro.** Toda fila cumple el `where` entero, y ningún resultado de una búsqueda queda fuera de su universo, con cualquier selectividad.
-b. **Invariancia del empuje y de la poda.** Adelantar un predicado cambia el coste, nunca las filas ni su multiplicidad. Eso incluye empujarlo al universo de una búsqueda (restricciones de semilla) y aplicarlo al expandir (restricciones de expansión).
+b. **Invariancia del empuje y de la poda.** Adelantar un predicado cambia el coste, nunca las filas ni su multiplicidad. Eso incluye empujarlo al universo de una búsqueda (restricciones de semilla), aplicarlo al expandir (restricciones de expansión) y usarlo como clave de una unión. Lo único que puede cambiar es si la consulta falla, y solo en un sentido: puede descartar una fila antes de que llegue a una conjunción que falla, nunca hacer fallar una consulta que de izquierda a derecha termina bien (sección 3, *Errores*). Desde 0.11.20, la unión de varios patrones cumple esto: una parte del `where` que falla en un par no lo descarta, solo una falsa, y el `where` completo, que se vuelve a aplicar al final, da el error si la fila llega a él; una clave de unión que falla devuelve la unión al ciclo anidado, como un `NaN`. Hasta 0.11.19 el primer fallo era la respuesta, también con filas que descarta una parte que espera a un patrón posterior.
 c. **Exactitud cuando se promete.** Una rama que se declara exacta devuelve el mismo top-k que la fuerza bruta sobre el universo. Una rama aproximada lo dice.
 d. **Simetría de la dirección.** Ver el contrato 4.
 e. **Nada en silencio.** Lo que NQL no evalúa es un error con nombre, nunca una condición que pasa o falla sin avisar. Eso incluye una búsqueda bajo `or` o `not`, una expresión que un evaluador no sabe calcular y un patrón de escritura de más de un salto. La aritmética `+ - * / %` y la negación `!` / `not` estuvieron en esta lista hasta 0.10.4 (hasta 0.8.2 se descartaban: `x * 2 = 6` se ejecutaba como `x = 6`); desde [#269](https://github.com/sharop/nopaldb/issues/269) se evalúan.
@@ -114,7 +123,7 @@ f. **El viaje en el tiempo lee un grafo pasado.** `find … at timestamp <ts>` (
 
 Lo comprueban:
 - (a) `nql_where_candidates_test::residual_predicates_still_filter_and_are_never_widened`, `candidate_set_test::results_lie_in_the_set_and_fill_k_when_the_set_allows` (test de propiedades), `hybrid_selective_filter_test`;
-- (b) `nql_pattern_properties_test::two_hops_with_predicates_match_brute_force` y `partitioning_the_where_adds_up` (las filas sin filtro son las de `P` más las de su complemento, el oráculo de partición de consultas), `nql_pattern_expansion_test::explain_names_the_expansion_filters`;
+- (b) `nql_pattern_properties_test::two_hops_with_predicates_match_brute_force`, `shared_node_two_hops_match_brute_force` (dos saltos por un nodo compartido, como cadena y como dos patrones, con enteros y decimales del mismo valor), `errors_never_appear_where_left_to_right_succeeds`, `a_join_key_that_fails_on_rows_the_where_drops_is_not_an_error` y `partitioning_the_where_adds_up` (las filas sin filtro son las de `P` más las de su complemento, el oráculo de partición de consultas), `nql_pattern_expansion_test::explain_names_the_expansion_filters`;
 - (c) `knn_exact_test::exact_matches_brute_force_reference`, `nql_where_candidates_test::similar_to_returns_the_exact_top_k_inside_the_tenant` y el test unitario `graph::hybrid::tests::allowed_set_over_1024_small_for_its_index_ranks_exactly`;
 - (d) el contrato 4;
 - (e) `nql_arithmetic_test::overflow_and_division_by_zero_are_named_errors`, `nql_where_candidates_test::a_search_must_be_a_root_conjunct`, `nql_unknown_functions_test::an_unknown_function_is_a_named_error_in_every_clause`, `nql_unknown_functions_test::writes_with_an_unknown_function_are_errors_and_change_nothing`, `nql_unknown_functions_test::known_functions_are_matched_without_case`, `nql_update_set_values_test::a_value_it_cannot_evaluate_is_an_error_and_writes_nothing`;
@@ -157,7 +166,7 @@ Comportamiento actual, fijado por los tests:
 
 - Una comparación sobre una propiedad que el nodo no tiene es **falsa**, también con `!=`. `r.p != 3` no devuelve los nodos sin `p`.
 - `= null` no encuentra nada, ni siquiera los nodos sin la propiedad.
-- `=` compara valores con su tipo: `3` (entero) no es `3.0` (decimal), y `"3"` no es `3`. `<`, `>`, `<=` y `>=` comparan enteros y decimales por su valor numérico, así que `3 >= 3.0` es verdadero. Alinear `=` con ese orden es parte de [#269](https://github.com/sharop/nopaldb/issues/269).
+- `=` compara los números por su valor desde [#269](https://github.com/sharop/nopaldb/issues/269): `3 = 3.0` es verdadero, en condiciones y en claves de unión. `"3"` no es `3`. `<`, `>`, `<=` y `>=` también comparan enteros y decimales por su valor. Lo prueba `nql_pattern_properties_test::consecutive_values_through_a_shared_node`.
 - Los números negativos son literales: `-5`, `-2.5`, en `where`, `set`, listas y argumentos de función.
 - `and` liga más que `or`, y los paréntesis agrupan: `a and (b or c)`.
 - `exists(P)` se cumple exactamente para los nodos que devuelve `find distinct a from P`, y `not exists(P)` para el resto de los nodos de la variable, incluidos los que no tienen aristas; igual en todos los caminos de ejecución y con `at timestamp` (`nql_exists_test::exists_is_distinct_find_over_the_pattern`, `nql_exists_test::exists_in_patterns_and_aggregates`, `nql_exists_test::exists_reads_the_graph_at_the_timestamp`). Una forma que no es un salto desde una variable ligada es un error, nunca un resultado vacío (`nql_exists_test::shapes_outside_the_first_version_are_errors`).
