@@ -10,6 +10,7 @@ A pattern `(a:L1)-[r:T]->(b:L2)` produces one **binding** per match. A binding i
 
 - Two different paths give two rows, even if they end on the same node. `c1 -MENTIONS-> e1 -RELATED-> f` and `c1 -MENTIONS-> e2 -RELATED-> f` are two rows `(c1, f)`.
 - Parallel edges give one row each.
+- Two variables of a pattern can bind the same edge: a pattern matches edges, not distinct edges. `(a)-[:T]->(m)<-[:T]-(z)` gives a row with `a` and `z` on the same node through the same edge, so a node with three `T` edges into `m` pairs with itself 3 × 3 = 9 times. To pair distinct nodes write `where a.name < z.name` (or `a.id < z.id`), which also keeps each unordered pair once. That holds for the fixed hops of a pattern and for the patterns of a `from`. A quantified hop (`-[:T]->{1,3}`) is different: it follows simple paths, which never visit a node twice, so it never uses an edge twice either. Cypher does not bind one relationship twice in a `MATCH`. Tested by `nql_pattern_properties_test::shared_node_two_hops_match_brute_force` and `parallel_edges_into_a_shared_node_count_every_pair_of_edges`.
 - `distinct` removes duplicate **projected** rows. It compares the columns of `find`, not the nodes behind them.
 - A row has exactly the columns of `find` (since 0.10.3, #331): the alias when there is one (`find n.name as j` is the column `j` alone), `var.id`, `var.label` and each property for `all(var)`, every key for `*`. Until 0.10.2 an aliased property kept its original key too, `group by` and per-node algorithms added `n.id`, and `all(n)` on a single-node query gave empty rows. Tested by `nql_projection_columns_test`.
 - The schema (names, order, columns of `*`) comes from `find`, not from the path that runs the query (#335): one column per projection in its order, the alias or the text of the expression as name (`count(*)`, `degree(n)`), `*` expanded to `var.id`, `var.label` and the properties sorted; a repeated name, a column outside `group by` and an aggregate in `order by` that is not projected are errors. Until 0.10.3 `count(*)` was the column `count`, `group by` reordered the columns, and a repeated alias or a non-grouped column was lost without an error. Tested by `nql_result_schema_test`, which compares the columns with and without an index and `at timestamp`.
@@ -79,6 +80,14 @@ A query is evaluated as if in this order:
 
 An executor may do steps earlier when that cannot change the result. For example, it applies single-variable predicates while expanding (contract 5b), or stops reading early when there is a `limit` and neither `distinct` nor `order by`.
 
+**Errors.** The order in which the conjuncts of the `where` are evaluated is not specified, as in SQL. A conjunct can fail (`p.x / 0`, an overflow, `"3" + 1`), and that is a named error. What is guaranteed:
+
+- If evaluating the top-level `and` of every row from left to right, stopping at the first false conjunct, reaches no failure, the query does not fail.
+- If a row has a failing conjunct and none that is false, the query fails, unless it stops reading before that row (a `limit` without `distinct` or `order by`, as above).
+- If every row that reaches a failure left to right also has a false conjunct, the query may fail, or give the rows that pass: an executor that applies the false conjunct first drops the row before the failure. So an optimization can make an error disappear, never appear.
+
+Tested by `nql_pattern_properties_test::errors_never_appear_where_left_to_right_succeeds`, which computes the three outcomes per row over one chain, two patterns and three, and `a_deferred_failure_does_not_shorten_limit`.
+
 What is exact and what is approximate is reported, not hidden. `search_hybrid_explain` and the explain columns say which vector branch ran (`exact_over_allowed`, `exact_index`, `hnsw_filtered`, `label_checked`, `unfiltered`) and whether it was exact (`vector_exact`). See [HYBRID_SEARCH.md § How the vector path applies the filter](HYBRID_SEARCH.md#how-the-vector-path-applies-the-filter).
 
 Tested by:
@@ -102,7 +111,7 @@ Tested by:
 ## 5. Correctness contract: what every optimization preserves
 
 a. **Filter safety.** Every row satisfies the whole `where`, and no search result lies outside its universe, at any selectivity.
-b. **Pushdown and pruning invariance.** Moving a predicate earlier changes the cost, never the rows or their multiplicity. That covers pushing it into a search universe (seed constraints) and applying it while expanding (expansion constraints).
+b. **Pushdown and pruning invariance.** Moving a predicate earlier changes the cost, never the rows or their multiplicity. That covers pushing it into a search universe (seed constraints), applying it while expanding (expansion constraints) and using it as a join key. The one thing it may change is whether a query fails, and only in one direction: it can drop a row before that row reaches a failing conjunct, never make a query fail that succeeds left to right (section 3, *Errors*). Since 0.11.20, the join of several patterns follows this: a part of the `where` that fails on a pair does not drop it, only a false one does, and the whole `where`, applied again at the end, gives the error if the row reaches it; a join key that fails sends the join back to the nested loop, as a `NaN` does. Until 0.11.19 the first failure was the answer, even for rows that a part waiting for a later pattern drops.
 c. **Exactness when promised.** A branch that reports itself exact returns the same top-k as brute force over the universe. An approximate branch says so.
 d. **Direction symmetry.** See contract 4.
 e. **No silent fallbacks.** What NQL does not evaluate is a named error, never a condition that silently passes or fails. That includes a search under `or` or `not`, an expression an evaluator cannot compute, and a write pattern of more than one hop. Arithmetic `+ - * / %` and negation `!` / `not` were in this list until 0.10.4 (until 0.8.2 they were dropped: `x * 2 = 6` ran as `x = 6`); since [#269](https://github.com/sharop/nopaldb/issues/269) they are evaluated.
@@ -114,7 +123,7 @@ f. **Time travel reads one past graph.** `find … at timestamp <ts>` (since 0.1
 
 Tested by:
 - (a) `nql_where_candidates_test::residual_predicates_still_filter_and_are_never_widened`, `candidate_set_test::results_lie_in_the_set_and_fill_k_when_the_set_allows` (property test), `hybrid_selective_filter_test`;
-- (b) `nql_pattern_properties_test::two_hops_with_predicates_match_brute_force` and `partitioning_the_where_adds_up` (the rows without a filter are the rows of `P` plus the rows of its complement, the query-partitioning oracle), `nql_pattern_expansion_test::explain_names_the_expansion_filters`;
+- (b) `nql_pattern_properties_test::two_hops_with_predicates_match_brute_force`, `shared_node_two_hops_match_brute_force` (two hops through a shared node, as a chain and as two patterns, with integers and floats of the same value), `errors_never_appear_where_left_to_right_succeeds`, `a_join_key_that_fails_on_rows_the_where_drops_is_not_an_error` and `partitioning_the_where_adds_up` (the rows without a filter are the rows of `P` plus the rows of its complement, the query-partitioning oracle), `nql_pattern_expansion_test::explain_names_the_expansion_filters`;
 - (c) `knn_exact_test::exact_matches_brute_force_reference`, `nql_where_candidates_test::similar_to_returns_the_exact_top_k_inside_the_tenant`, and the unit test `graph::hybrid::tests::allowed_set_over_1024_small_for_its_index_ranks_exactly`;
 - (d) contract 4;
 - (e) `nql_arithmetic_test::overflow_and_division_by_zero_are_named_errors`, `nql_where_candidates_test::a_search_must_be_a_root_conjunct`, `nql_unknown_functions_test::an_unknown_function_is_a_named_error_in_every_clause`, `nql_unknown_functions_test::writes_with_an_unknown_function_are_errors_and_change_nothing`, `nql_unknown_functions_test::known_functions_are_matched_without_case`, `nql_update_set_values_test::a_value_it_cannot_evaluate_is_an_error_and_writes_nothing`;
@@ -158,7 +167,7 @@ Current behaviour, which the tests pin down:
 - A comparison on a property the node does not have is **false**, for `!=` too. `r.p != 3` does not return nodes without `p`.
 - `= null` matches nothing, not even nodes without the property. `x is null` matches both a missing property and a stored `null`, and `x is not null` is `x != null`; the parser writes them as `!(x != null)` and `x != null`, the forms the Cypher translator already produced.
 - `contains`, `starts with` and `ends with` compare strings, case-sensitive; any other value on either side makes them false.
-- `=` compares typed values: `3` (integer) is not `3.0` (float), and `"3"` is not `3`. `<`, `>`, `<=` and `>=` compare integers and floats numerically, so `3 >= 3.0` is true. Aligning `=` with the ordering is part of [#269](https://github.com/sharop/nopaldb/issues/269).
+- `=` compares numbers by value since [#269](https://github.com/sharop/nopaldb/issues/269): `3 = 3.0` is true, in conditions and join keys alike. `"3"` is not `3`. `<`, `>`, `<=` and `>=` compare integers and floats numerically too. Tested by `nql_pattern_properties_test::consecutive_values_through_a_shared_node`.
 - Negative numbers are literals: `-5`, `-2.5`, in `where`, `set`, lists and function arguments.
 - `and` binds tighter than `or`, and parentheses group: `a and (b or c)`.
 - `exists(P)` holds for exactly the nodes `find distinct a from P` returns, and `not exists(P)` for the rest of the variable's nodes, nodes without edges included; the same in every execution path and with `at timestamp` (`nql_exists_test::exists_is_distinct_find_over_the_pattern`, `nql_exists_test::exists_in_patterns_and_aggregates`, `nql_exists_test::exists_reads_the_graph_at_the_timestamp`). A shape outside one hop from a bound variable is an error, never an empty result (`nql_exists_test::shapes_outside_the_first_version_are_errors`).

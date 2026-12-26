@@ -204,6 +204,11 @@ name = "hybrid_props_band"
 harness = false
 required-features = ["hybrid"]
 
+# Patrones NQL de dos saltos por un nodo compartido, con un barrido por grado.
+[[bench]]
+name = "nql_two_hops"
+harness = false
+
 [[test]]
 name = "owl_import_integration_test"
 required-features = ["owl-import"]
