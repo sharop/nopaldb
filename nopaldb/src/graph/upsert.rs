@@ -151,7 +151,8 @@ fn key_lock_id(label: &str, key: &str, value: &PropertyValue) -> u64 {
     label.hash(&mut h);
     key.hash(&mut h);
     // PropertyValue isn't Hash; hash its debug form — stable enough for a lock key.
-    format!("{value:?}").hash(&mut h);
+    // Canonical, so `3` and `3.0` (one key by value, #540) share the lock.
+    format!("{:?}", value.canonical()).hash(&mut h);
     h.finish()
 }
 
@@ -165,9 +166,17 @@ fn key_lock_for(label: &str, key: &str, value: &PropertyValue) -> Arc<tokio::syn
 }
 
 /// Exact identity of a business key inside one batch (no hashing: a collision
-/// here would silently merge two rows into one node).
+/// here would silently merge two rows into one node). By value, like the
+/// lookup (#540): `3` and `3.0` are one key.
 fn key_id(label: &str, key: &str, value: &PropertyValue) -> String {
-    format!("{label}\0{key}\0{value:?}")
+    format!("{label}\0{key}\0{:?}", value.canonical())
+}
+
+/// The same properties with the same values by value
+/// ([`PropertyValue::same_value`]): an upsert that matched `3.0` with the key
+/// `3` and changes nothing else writes nothing (#540).
+fn same_props(a: &HashMap<String, PropertyValue>, b: &HashMap<String, PropertyValue>) -> bool {
+    a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| v.same_value(w)))
 }
 
 /// What one row did inside the transaction, before commit.
@@ -327,7 +336,7 @@ impl Graph {
 
         let (outcome, node_id) = if let Some((id, props_in_tx)) = state.nodes.get(&kid) {
             let id = *id;
-            if *props_in_tx == req.props {
+            if same_props(props_in_tx, &req.props) {
                 (UpsertOutcome::Unchanged, id)
             } else {
                 let node = Node::with_id(id, req.label.clone()).with_properties(req.props.clone());
@@ -348,7 +357,7 @@ impl Graph {
                 }
                 1 => {
                     let old = &existing[0];
-                    if old.properties == req.props {
+                    if same_props(&old.properties, &req.props) {
                         (UpsertOutcome::Unchanged, old.id)
                     } else {
                         let node = Node::with_id(old.id, req.label.clone())
@@ -524,7 +533,7 @@ impl Graph {
             let outcome = |exists: bool, before: &HashMap<String, PropertyValue>, after: &HashMap<String, PropertyValue>| {
                 match exists {
                     false => UpsertOutcome::Created,
-                    true if before == after => UpsertOutcome::Unchanged,
+                    true if same_props(before, after) => UpsertOutcome::Unchanged,
                     true => UpsertOutcome::Updated,
                 }
             };

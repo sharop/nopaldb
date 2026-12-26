@@ -19,7 +19,6 @@
 use crate::error::{NopalError, Result};
 use crate::query::nql::parser::ast::{BinaryOperator, ExistsPattern, Expression, UnaryOperator};
 use crate::types::PropertyValue;
-use std::cmp::Ordering;
 
 pub(crate) fn is_arithmetic(op: &BinaryOperator) -> bool {
     matches!(
@@ -121,12 +120,7 @@ pub(crate) fn unary(op: &UnaryOperator, value: &PropertyValue) -> Result<Propert
 /// Equality as NQL means it: numbers by value (`3 = 3.0`), lists element by
 /// element with the same rule, everything else as stored.
 pub(crate) fn equal(left: &PropertyValue, right: &PropertyValue) -> bool {
-    use PropertyValue::{Float, Int, List};
-    match (left, right) {
-        (Int(_) | Float(_), Int(_) | Float(_)) => left.cmp(right) == Ordering::Equal,
-        (List(a), List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equal(x, y)),
-        _ => left == right,
-    }
+    left.same_value(right)
 }
 
 /// `left op right` for the comparison operators. Ordering uses

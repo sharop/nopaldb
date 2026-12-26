@@ -2,7 +2,12 @@
 //
 // A unique index is an ordinary hash or btree user index with a flag: no two
 // nodes of its label may hold the same value of its property. Nodes without
-// the property, or with `null`, do not take part (as in SQL).
+// the property, or with `null`, do not take part (as in SQL). The same value
+// is NQL's `=` (`PropertyValue::same_value`): `3` and `3.0` are one value, as
+// they are one key of the index (#540). Until 0.11.19 they were two, and an
+// upsert with the key `3` created a node next to the one with `3.0`. A base
+// written before that may hold both: it opens, the audit logs them as
+// duplicates, and new duplicates are refused.
 //
 // Design notes:
 //   * The check runs under the write gate, before anything reaches the WAL:
@@ -43,9 +48,11 @@ const LISTED_CONFLICTS: usize = 5;
 pub(crate) struct UniqueBatch {
     /// Last version of each node written so far; `None` = deleted.
     latest: HashMap<NodeId, Option<Node>>,
-    /// `(index, value)` → nodes that claimed it. May go stale when a later
-    /// write moves the node away; `holds` filters through `latest`.
-    claims: HashMap<(String, PropertyValue), HashSet<NodeId>>,
+    /// `(index, canonical value)` → nodes that claimed it. May go stale when
+    /// a later write moves the node away; `holds` filters through `latest`.
+    /// The value is the `Debug` of its canonical form: a `NaN` is not `==`
+    /// to itself, so it could not be a key as a `PropertyValue`.
+    claims: HashMap<(String, String), HashSet<NodeId>>,
 }
 
 impl UniqueBatch {
@@ -65,7 +72,7 @@ impl UniqueBatch {
             own.insert(node.id, Some(node));
             for (index, property) in graph.index_manager.unique_properties(&node.label).await {
                 if let Some(value) = constrained_value(node, &property) {
-                    own_claims.push((index, value.clone(), node.id));
+                    own_claims.push((index, value.canonical(), node.id));
                 }
             }
         }
@@ -76,10 +83,10 @@ impl UniqueBatch {
                 continue;
             }
             let mut holders: HashSet<NodeId> = graph.index_manager.lookup(index, value).await?.into_iter().collect();
-            if let Some(ids) = self.claims.get(&(index.clone(), value.clone())) {
+            if let Some(ids) = self.claims.get(&(index.clone(), claim_key(value))) {
                 holders.extend(ids);
             }
-            holders.extend(own_claims.iter().filter(|(i, v, _)| i == index && v == value).map(|(_, _, n)| *n));
+            holders.extend(own_claims.iter().filter(|(i, v, _)| i == index && v.same_value(value)).map(|(_, _, n)| *n));
             holders.remove(id);
             for other in holders {
                 let still_holds = match own.get(&other) {
@@ -102,7 +109,8 @@ impl UniqueBatch {
             self.latest.insert(id, node.cloned());
         }
         for (index, value, id) in own_claims {
-            self.claims.entry((index, value)).or_default().insert(id);
+            let key = claim_key(&value);
+            self.claims.entry((index, key)).or_default().insert(id);
         }
         Ok(())
     }
@@ -119,8 +127,13 @@ impl UniqueBatch {
             .unique_properties(&node.label)
             .await
             .iter()
-            .any(|(i, property)| i == index && constrained_value(node, property) == Some(value))
+            .any(|(i, property)| i == index && constrained_value(node, property).is_some_and(|v| v.same_value(value)))
     }
+}
+
+/// The key of `value` (already canonical) in `UniqueBatch::claims`.
+fn claim_key(value: &PropertyValue) -> String {
+    format!("{value:?}")
 }
 
 /// The value `node` holds for a unique `property`; `None` when it has none

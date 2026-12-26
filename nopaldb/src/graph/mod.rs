@@ -5310,7 +5310,12 @@ impl Graph {
             .map(|m| m.index_type);
         Some((name, ty))
     }
-    /// Find nodes by property using index (if available)
+    /// The nodes of `label` whose `property` is equal to `value` by value,
+    /// with NQL's `=` ([`PropertyValue::same_value`]): `3` finds `3` and
+    /// `3.0`. Uses the equality index (hash or btree) of `label.property` if
+    /// there is one, else a scan of the label. Until 0.11.19 the scan and the
+    /// hash index compared by type and the btree index by value, so the
+    /// answer depended on the index (#540).
     pub async fn find_nodes_indexed(
         &self,
         label: &str,
@@ -5338,7 +5343,7 @@ impl Graph {
             log::warn!("⚠️  No index for {}.{}, using full scan", label, property);
             let all_nodes = self.get_nodes_by_label(label).await?;
             let nodes = all_nodes.into_iter()
-                .filter(|n| n.properties.get(property) == Some(&value))
+                .filter(|n| n.properties.get(property).is_some_and(|p| p.same_value(&value)))
                 .collect();
             Ok(nodes)
         }
@@ -5347,7 +5352,7 @@ impl Graph {
     /// `find_nodes_indexed` para `prop IN [v1, …, vn]`: n consultas de
     /// igualdad al índice (ids deduplicados, en orden de primera aparición)
     /// e hidratación por lectura puntual; sin índice, scan de la etiqueta
-    /// con el predicado. Igualdad estricta, como `=`: `Int(1)` no es `Float(1.0)`.
+    /// con el predicado. Igualdad por valor, como `=` (#540): `1` es `1.0`.
     pub async fn find_nodes_indexed_in(
         &self,
         label: &str,
@@ -5371,7 +5376,7 @@ impl Graph {
                 .get_nodes_by_label(label)
                 .await?
                 .into_iter()
-                .filter(|n| n.properties.get(property).is_some_and(|p| values.contains(p)))
+                .filter(|n| n.properties.get(property).is_some_and(|p| values.iter().any(|v| p.same_value(v))))
                 .collect())
         }
     }

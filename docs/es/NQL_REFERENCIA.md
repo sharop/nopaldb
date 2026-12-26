@@ -217,7 +217,9 @@ La aritmética es la misma en toda cláusula y por toda ruta de ejecución:
   valor, y una comparación con él es falsa.
 - Los números se comparan por valor: `3 = 3.0` es verdadero, como ya lo era
   `3 <= 3.0`. La comparación es exacta, también por encima de 2^53 (0.11.20).
-  Un `NaN` guardado solo es igual a otro `NaN` y es mayor que todo número.
+  Un `NaN` guardado solo es igual a otro `NaN` y es mayor que todo número. El
+  mapa en línea `{x: 3}`, `x in [3]`, los índices y la clave de `upsert`
+  comparan igual (0.11.20, [#540](https://github.com/sharop/nopaldb/issues/540)).
 - `not` es de dos valores: `not r.region = "sur"` también es verdadero para una
   receta sin `region`.
 
@@ -419,7 +421,9 @@ set p.visitas = p.visitas + 1
 - **Identidad:** la propiedad del literal que tiene índice único en la
   etiqueta (aquí `email`). Sin índice, `upsert` es un error y el mensaje dice
   qué `create unique index` correr. La clave no puede ser `null`. Si el literal
-  trae dos claves únicas, las dos deben llevar al mismo nodo (o a ninguno).
+  trae dos claves únicas, las dos deben llevar al mismo nodo (o a ninguno). La
+  clave se busca por valor: `{email: 3}` encuentra el nodo con `3.0`, y un
+  índice único rechaza `3.0` junto a `3` (0.11.20).
 - **Se crea** si ningún nodo tiene la clave: con el literal y después `set`.
 - **Si ya existe**, solo se aplica `set`, sobre las propiedades que tiene. El
   resto del literal (`nombre` arriba) se ignora y las demás propiedades se
