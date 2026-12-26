@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.11.19] - unreleased
 
 ### Added
 - **El informe de validación dice cuántos nodos alcanzó cada shape (#529).**
