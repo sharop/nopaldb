@@ -116,6 +116,42 @@ async fn no_values_give_null_by_every_path() {
     }
 }
 
+/// With no rows, SQL's way: aggregates without keys give one row (count 0,
+/// sum 0, the rest null); with keys, no group and no row. Until 0.11.20 the
+/// one-hop path gave no row without keys.
+#[tokio::test]
+async fn no_rows_give_one_row_without_keys_by_every_path() {
+    let g = kitchen().await;
+    let two_hops = ("two hops", "(r:Receta)-[:EN]->(c:Cocina)<-[:EN]-(o:Receta)");
+    let one_row = vec![vec![
+        PropertyValue::Int(0),
+        PropertyValue::Int(0),
+        PropertyValue::Float(0.0),
+        PropertyValue::Null,
+        PropertyValue::Null,
+        PropertyValue::Null,
+    ]];
+    for (path, from) in PATHS.into_iter().chain([two_hops]) {
+        // No recipe serves more than 100; and no node is a `Postre`.
+        let empty = from.replacen("(r:Receta)", "(r:Postre)", 1);
+        for (q, why) in [
+            (format!("{from} where r.porciones > 100"), "where"),
+            (empty, "no match"),
+        ] {
+            let aggregates = format!(
+                "find count(*), count(r.picante), sum(r.picante), avg(r.picante), min(r.picante), max(r.picante) from {q}"
+            );
+            assert_eq!(values(&g, &aggregates).await, one_row, "{path}, {why}");
+            let alias = format!("find count(*) as n from {q}");
+            assert_eq!(values(&g, &alias).await, [[PropertyValue::Int(0)]], "{path}, {why}, alias");
+            let grouped = format!("find r.region, count(*) from {q} group by r.region");
+            assert!(values(&g, &grouped).await.is_empty(), "{path}, {why}, group by");
+            let implicit = format!("find r.region, count(*) from {q}");
+            assert!(values(&g, &implicit).await.is_empty(), "{path}, {why}, implicit keys");
+        }
+    }
+}
+
 #[tokio::test]
 async fn groups_come_in_the_order_they_first_appear_by_every_path() {
     let g = kitchen().await;

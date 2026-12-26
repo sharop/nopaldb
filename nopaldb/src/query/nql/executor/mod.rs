@@ -4697,11 +4697,11 @@ impl<'a> Executor<'a> {
 
         let mut result = QueryResult::new(columns.clone());
 
+        // Sin claves y sin filas queda un grupo vacío y sale una fila
+        // (`count(*)` = 0), como en los otros caminos (#364). Hasta 0.11.19
+        // este camino lo saltaba y no devolvía ninguna fila. Con claves,
+        // `group_rows` no da grupos vacíos.
         for (group_key_values, group_matches) in grouped {
-            if group_matches.is_empty() {
-                continue;
-            }
-
             if let Some(having) = &query.having
                 && !self.evaluate_pattern_group_condition(
                     &group_matches,
@@ -4733,12 +4733,12 @@ impl<'a> Executor<'a> {
                                 algo_cache,
                             )?
                         } else {
-                            self.evaluate_pattern_expression(
-                                group_matches[0],
-                                expr,
-                                source_var,
-                                target_var,
-                            )?.unwrap_or(PropertyValue::Null)
+                            match group_matches.first() {
+                                Some(first) => self
+                                    .evaluate_pattern_expression(first, expr, source_var, target_var)?
+                                    .unwrap_or(PropertyValue::Null),
+                                None => PropertyValue::Null,
+                            }
                         };
 
                         let output_key = alias.clone().unwrap_or(key);
