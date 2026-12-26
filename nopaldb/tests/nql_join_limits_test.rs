@@ -299,15 +299,36 @@ async fn the_hash_join_keeps_the_equality_of_numbers() {
         .collect();
     assert_eq!(rows(&g, q, &keys).await, expected);
 
-    // A NaN cannot be grouped (`=` gives it equal to every integer, as the
-    // order of `PropertyValue` does): the join falls back to the nested loop
-    // and gives what `=` gives.
-    g.add_node(Node::new("Caja").with_property("nombre", s("nan")).with_property("peso", PropertyValue::Float(f64::NAN)))
-        .await
-        .unwrap();
-    let q = "find a.nombre, b.nombre from (a:Caja), (b:Caja) where a.nombre = 'nan' and a.peso = b.peso";
-    let expected: BTreeSet<Vec<String>> =
-        ["i3", "i0", "nan"].iter().map(|b| vec!["nan".to_string(), b.to_string()]).collect();
+    // A NaN is equal only to a NaN, whatever its bits, and to no number
+    // (#538): the join groups every NaN together. Until 0.11.19 `=` gave it
+    // equal to every integer and the join fell back to the nested loop.
+    for (name, bits) in [("nan", f64::NAN.to_bits()), ("nan2", 0x7ff8_0000_0000_0001)] {
+        let peso = PropertyValue::Float(f64::from_bits(bits));
+        g.add_node(Node::new("Caja").with_property("nombre", s(name)).with_property("peso", peso)).await.unwrap();
+    }
+    let q = "find a.nombre, b.nombre from (a:Caja), (b:Caja) where a.nombre starts with 'nan' and a.peso = b.peso";
+    let expected: BTreeSet<Vec<String>> = ["nan", "nan2"]
+        .iter()
+        .flat_map(|a| ["nan", "nan2"].iter().map(move |b| vec![a.to_string(), b.to_string()]))
+        .collect();
+    assert_eq!(rows(&g, q, &keys).await, expected);
+
+    // Past 2^53 an integer is compared with a decimal exactly (#539): 2^53 + 1
+    // and 2^53 share the key of `2^53.0` but only 2^53 is equal to it, which
+    // the `where` decides. Until 0.11.19 both were equal to it.
+    for (name, v) in [
+        ("big1", int(9_007_199_254_740_993)),
+        ("big0", int(9_007_199_254_740_992)),
+        ("bigf", PropertyValue::Float(9_007_199_254_740_992.0)),
+    ] {
+        g.add_node(Node::new("Caja").with_property("nombre", s(name)).with_property("peso", v)).await.unwrap();
+    }
+    let q = "find a.nombre, b.nombre from (a:Caja), (b:Caja) where a.nombre starts with 'big' and a.peso = b.peso";
+    let groups: [&[&str]; 2] = [&["big1"], &["big0", "bigf"]];
+    let expected: BTreeSet<Vec<String>> = groups
+        .iter()
+        .flat_map(|g| g.iter().flat_map(move |a| g.iter().map(move |b| vec![a.to_string(), b.to_string()])))
+        .collect();
     assert_eq!(rows(&g, q, &keys).await, expected);
 }
 

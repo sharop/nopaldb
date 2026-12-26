@@ -19,13 +19,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   patrón no llegaba a descartar la fila. Ahora una parte que falla no descarta
   el par, solo una falsa, y el `where` completo, que se vuelve a aplicar al
   final, da el error si una fila llega a él. Una clave que falla devuelve la
-  unión al ciclo anidado, como ya pasaba con un `NaN`.
+  unión al ciclo anidado.
 - **Un agregado sin filas da una fila también en un salto (#364).**
   `find count(*) from (r:Receta)-[:EN]->(c:Cocina) where r.porciones > 100`
   no devolvía ninguna fila; los caminos de nodos, de varios saltos y de varios
   patrones ya daban una con `count(*)` = 0. Ahora el de un salto también:
   `count` y `sum` son 0 y `avg`, `min` y `max` nulos. Con `group by`, o con
   propiedades junto al agregado, sin filas sigue sin haber grupos ni filas.
+
+- **Un `NaN` solo es igual a otro `NaN` y es mayor que todo número (#538).**
+  Un `NaN` guardado (por la API o en una importación; NQL no lo produce) salía
+  igual a cualquier entero y, a la vez, mayor que cualquier decimal: `3 = x`
+  y `x <= 3` eran verdaderos, la unión lo emparejaba con el `3` y el orden no
+  era total, así que `order by`, `min`/`max` y el índice btree trabajaban con
+  un orden no transitivo. Ahora sigue la regla que ya usaban dos decimales,
+  la de PostgreSQL: `order by` lo pone al final y la unión por hash lo agrupa
+  en vez de volver al ciclo anidado.
+- **Un entero y un decimal se comparan de forma exacta (#539).** El entero se
+  convertía a `f64`, que redondea por encima de 2^53: 2^53 + 1 y 2^53 salían
+  iguales a `9007199254740992.0`, pero distintos entre sí. `3 = 3.0` sigue
+  siendo verdadero.
 
 ### Documentation
 - **El contrato de errores del `where` (#535).** `docs/NQL_SEMANTICS.md` §3
@@ -51,6 +64,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nql_aggregation_semantics_test::no_rows_give_one_row_without_keys_by_every_path`
   vacía cada camino (nodos, un salto, dos saltos, varios patrones) con un
   `where` y con una etiqueta que no existe, con y sin claves.
+- **El orden de los números contra una referencia exacta (#538, #539).**
+  `property_value_order_test` compara `Ord` entre enteros y decimales con una
+  cuenta en `i128` (bordes de 2^53, 2^63, `i64::MIN`, infinitos, `-0.0`,
+  `NaN` con otros bits) y comprueba que el orden es total; con el de 0.11.19,
+  ordenar una mezcla con `NaN` podía hacer entrar en pánico a la ordenación de la
+  biblioteca estándar. `nql_number_order_test` hace las preguntas de los dos
+  issues por los tres caminos.
 
 ## [0.11.19] - 2026-12-26
 
