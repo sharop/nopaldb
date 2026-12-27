@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [0.11.20] - unreleased
 
 ### Added
 - **`PropertyValue::same_value`** (#540): la igualdad del `=` de NQL (números
