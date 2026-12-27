@@ -59,7 +59,7 @@ fn far_end(edge: &Edge, from: NodeId, dir: &Direction) -> NodeId {
 
 fn edge_matches(rel: &RelationshipPattern, edge: &Edge) -> bool {
     rel.matches_type(&edge.edge_type)
-        && rel.properties.iter().all(|(k, v)| edge.properties.get(k) == Some(v))
+        && rel.properties.iter().all(|(k, v)| edge.properties.get(k).is_some_and(|x| x.same_value(v)))
 }
 
 impl<'a> Executor<'a> {

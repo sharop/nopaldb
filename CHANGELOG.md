@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`PropertyValue::same_value`** (#540): la igualdad del `=` de NQL (números
+  por su valor exacto, listas elemento a elemento, lo demás como está
+  guardado). El `==` de `PropertyValue` sigue distinguiendo el tipo, porque
+  lo usan `Hash` y la serialización.
+
 ### Fixed
 - **La unión de varios patrones ya no falla por filas que el `where` descarta
   (#535).** En `from (p)<-[:T]-(a), (a)-[:T]->(q) where (a.x = 9 or
@@ -39,6 +45,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   convertía a `f64`, que redondea por encima de 2^53: 2^53 + 1 y 2^53 salían
   iguales a `9007199254740992.0`, pero distintos entre sí. `3 = 3.0` sigue
   siendo verdadero.
+
+- **Toda forma de escribir una igualdad compara por valor (#540).** `where
+  x = 3`, `x in [3]`, el mapa en línea `{x: 3}` de nodos y aristas, `exists`,
+  el universo de una búsqueda y los índices comparaban por tipo, y la
+  respuesta dependía de los datos y del índice. `where x = 3` perdía los nodos
+  con `3.0` si algún nodo tenía `3`, y los encontraba si ninguno lo tenía. Un
+  índice btree comparaba por valor, y uno hash y el recorrido, por tipo.
+  Ahora todas usan el `=`: `3` es `3.0`, `0` es `-0.0` y `[1, 2]` es
+  `[1.0, 2.0]`. Cambia el comportamiento de:
+  - `update` y `delete` con `{x: 3}`, que también tocan los nodos con `3.0`;
+  - los índices únicos, que rechazan `3.0` junto a `3`. Una base anterior con
+    los dos abre igual: la auditoría los registra en el log y
+    `Graph::unique_index_duplicates` los lista;
+  - `upsert`, en NQL y `Graph::upsert_node`, que con la clave `3` encuentra el
+    nodo con `3.0`. Si no cambia nada más, no escribe;
+  - `Graph::search_hybrid` con `props`, `EdgeFilter::property_in`,
+    `Graph::find_nodes_indexed` y `Transaction::get_nodes_by_label_and_property`.
+
+  Las claves de los índices hash y btree se guardan en forma canónica: un
+  decimal entero pasa a entero y todo `NaN` va a una sola clave. Se
+  reconstruyen al abrir la base, así que no hay migración. Un `NaN` en un
+  índice hash se podía insertar pero no volver a encontrar, porque el `==` de
+  un `NaN` es falso; ahora tiene su propio grupo. Siguen por tipo el índice
+  de propiedades del almacenamiento, que se busca con los gemelos numéricos
+  del valor, y `Transaction::get_nodes_by_property`.
 
 ### Documentation
 - **El contrato de errores del `where` (#535).** `docs/NQL_SEMANTICS.md` §3
@@ -71,6 +102,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ordenar una mezcla con `NaN` podía hacer entrar en pánico a la ordenación de la
   biblioteca estándar. `nql_number_order_test` hace las preguntas de los dos
   issues por los tres caminos.
+- **La igualdad por valor por cada forma y cada camino (#540).**
+  `nql_equality_by_value_test` compara cada forma (`x = n`, `n = x`, `in`,
+  mapa en línea de nodo, de destino y de arista, varios patrones, `exists`,
+  salto cuantificado) sin índice, con índice hash y con btree, contra una
+  igualdad escrita en el test. Usa enteros y sus decimales, los dos ceros,
+  2^53 ± 1, fracciones, texto, listas y `NaN`, con los dos gemelos, solo
+  decimales o solo enteros. También cubre `update`/`delete`, el índice único
+  y `upsert`. `nql_equality_by_value_search_test` cubre `similar_to` con una
+  igualdad.
 
 ## [0.11.19] - 2026-12-26
 

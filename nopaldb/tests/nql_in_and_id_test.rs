@@ -82,7 +82,7 @@ async fn id_in_list_and_root_and_seed_the_lookup() {
 }
 
 #[tokio::test]
-async fn in_with_and_without_index_not_in_and_strict_equality() {
+async fn in_with_and_without_index_not_in_and_equality_by_value() {
     let (g, _ids) = fixture().await;
     let q = "find p.name from (p:Person) where p.name in [\"Ana\", \"Beto\", \"Nadie\"]";
     assert_eq!(names(&g, q).await, vec!["Ana", "Beto"]);
@@ -94,8 +94,9 @@ async fn in_with_and_without_index_not_in_and_strict_equality() {
     assert_eq!(names(&g, q).await, vec!["Ana", "Cami"]);
     assert!(explain(&g, q).await.contains("LABEL SCAN"));
 
-    // Igualdad estricta: 25.0 no es 25.
-    assert_eq!(names(&g, "find p.name from (p:Person) where p.age in [30, 25.0]").await, vec!["Ana"]);
+    // La igualdad de `=`: 25.0 es 25 (#540; hasta 0.11.19 no lo era), "25" no.
+    assert_eq!(names(&g, "find p.name from (p:Person) where p.age in [30, 25.0]").await, vec!["Ana", "Beto"]);
+    assert_eq!(names(&g, "find p.name from (p:Person) where p.age in [30, \"25\"]").await, vec!["Ana"]);
     assert!(names(&g, "find p.name from (p:Person) where p.name in []").await.is_empty());
 
     assert_eq!(names(&g, "find p.name from (p:Person) where p.name not in [\"Ana\"]").await, vec!["Beto", "Cami"]);

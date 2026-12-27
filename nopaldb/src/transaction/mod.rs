@@ -518,7 +518,7 @@ impl Transaction {
                         if let Ok(node) = self.get_node(node_id).await
                             && node.label == label
                             && let Some(prop_val) = node.properties.get(property)
-                            && prop_val == value
+                            && prop_val.same_value(value)
                         {
                             result.push(node);
                         }
@@ -1288,27 +1288,39 @@ impl Transaction {
     /// aquí en cada fila, la ingesta era cuadrática (#151). Los valores que el
     /// índice no codifica (`Bytes`, `List`, `Object`) conservan el scan: son
     /// claves de negocio raras y la corrección va antes que el atajo.
+    ///
+    /// Igualdad por valor, la del `=` de NQL (#540): `3` encuentra `3` y
+    /// `3.0`. El índice guarda el tipo, así que se buscan los gemelos
+    /// numéricos del valor (`PropertyValue::numeric_twins`); un `NaN`, que no
+    /// tiene una lista de gemelos, va por el scan. Hasta 0.11.19 comparaba
+    /// por tipo, y `upsert` con la clave `3` no encontraba el nodo con `3.0`.
     async fn scan_nodes_by_label_property_current(
         &self,
         label: &str,
         property: &str,
         value: &PropertyValue,
     ) -> Result<Vec<Node>> {
-        if !crate::storage::property_value_is_indexable(value) {
+        let keys = value
+            .numeric_twins()
+            .filter(|keys| keys.iter().all(crate::storage::property_value_is_indexable));
+        let Some(keys) = keys else {
             let nodes = self.graph.get_nodes_by_label(label).await?;
             return Ok(nodes
                 .into_iter()
-                .filter(|n| n.properties.get(property) == Some(value))
+                .filter(|n| n.properties.get(property).is_some_and(|p| p.same_value(value)))
                 .collect());
+        };
+        let mut ids = Vec::new();
+        for key in &keys {
+            ids.extend(self.graph.get_all_nodes_by_property(property, key).await?);
         }
-        let ids = self.graph.get_all_nodes_by_property(property, value).await?;
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
             // El índice puede ir un paso por delante del nodo (borrado en
             // vuelo): un id sin nodo se ignora, igual que hacía el filtro.
             if let Ok(node) = self.graph.get_node(id).await
                 && node.label == label
-                && node.properties.get(property) == Some(value)
+                && node.properties.get(property).is_some_and(|p| p.same_value(value))
             {
                 out.push(node);
             }

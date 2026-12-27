@@ -99,6 +99,9 @@ hits = graph.search_hybrid(
 `filter = {label?, props: [equalities]}` (AND). v1 supports label + equality;
 ranges/OR are a follow-up. A value the property index cannot key (a list, an
 object) is checked on the nodes (until 0.6.20 it silently matched nothing).
+An equality is NQL's `=`: `{"n": 3}` keeps the nodes with `3` and with `3.0`,
+and `{"n": 0}` the ones with `-0.0` (0.11.20, #540; until 0.11.19 it compared
+by type).
 
 **A filter is checked on the candidates before any set is built** (label-only
 since 0.6.10; with properties since 0.7.0, #214 phase 2). Each path checks the

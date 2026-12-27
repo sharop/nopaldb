@@ -214,7 +214,9 @@ Arithmetic, the same in every clause and every execution path:
   and a comparison with it is false.
 - Numbers compare by value: `3 = 3.0` is true, as `3 <= 3.0` already was.
   The comparison is exact, also past 2^53 (0.11.20). A stored `NaN` is equal
-  only to a `NaN` and greater than every number.
+  only to a `NaN` and greater than every number. The inline map `{x: 3}`,
+  `x in [3]`, indexes and `upsert`'s key compare the same way (0.11.20,
+  [#540](https://github.com/sharop/nopaldb/issues/540)).
 - `not` is two-valued: `not r.region = "south"` is also true for a recipe
   without `region`.
 
@@ -414,7 +416,9 @@ set p.visits = p.visits + 1
 - **Identity:** the property of the literal that has a unique index on the
   label (`email` here). Without one, `upsert` is an error whose message gives
   the `create unique index` to run. The key cannot be `null`. If the literal
-  holds two unique keys, both must lead to the same node (or to none).
+  holds two unique keys, both must lead to the same node (or to none). The
+  key is found by value: `{email: 3}` finds the node with `3.0`, and a unique
+  index refuses `3.0` next to `3` (0.11.20).
 - **Created** when no node has the key: with the literal, then `set`.
 - **Found:** only `set` is applied, over the node's current properties. The
   rest of the literal (`name` above) is ignored and the other properties are

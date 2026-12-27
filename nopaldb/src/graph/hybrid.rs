@@ -54,10 +54,11 @@ impl HybridFilter {
 /// has public fields, and growing it would break every caller that builds it
 /// with a struct literal.
 ///
-/// It is checked on hydrated nodes with the same equality the NQL evaluator
-/// uses (`PropertyValue`'s `PartialEq`, typed: `Int(1)` is not
-/// `Float(1.0)`), so a universe built here never disagrees with the `where`
-/// that produced it. The property index only *proposes* members; a member
+/// It is checked on hydrated nodes with the equality of NQL's `=`
+/// ([`PropertyValue::same_value`]: `1` is `1.0`), so a universe built here
+/// never disagrees with the `where` that produced it. Until 0.11.19 it
+/// compared by type, and `similar_to(...) and c.x = 3` left out the nodes
+/// with `3.0` (#540). The property index only *proposes* members; a member
 /// is confirmed here whenever the node is read anyway.
 #[cfg(feature = "embeddings-index")]
 #[derive(Debug, Clone, Default)]
@@ -91,11 +92,11 @@ impl NodeFilter {
 
     pub(crate) fn matches(&self, node: &Node) -> bool {
         self.label.as_deref().is_none_or(|l| l == node.label)
-            && self.eq.iter().all(|(p, v)| node.properties.get(p) == Some(v))
+            && self.eq.iter().all(|(p, v)| node.properties.get(p).is_some_and(|x| x.same_value(v)))
             && self
                 .any_of
                 .iter()
-                .all(|(p, vs)| node.properties.get(p).is_some_and(|x| vs.contains(x)))
+                .all(|(p, vs)| node.properties.get(p).is_some_and(|x| vs.iter().any(|v| x.same_value(v))))
     }
 }
 
@@ -104,6 +105,14 @@ impl NodeFilter {
 /// (`encode_property_index_key`). Anything else must never seed a set from
 /// the index — the lookup comes back empty and every member would be lost.
 #[cfg(feature = "embeddings-index")]
+/// The keys to look up in the property index of the storage, which keeps
+/// the type (`3` and `3.0` are two keys), for the nodes `same_value` as
+/// `value`: its numeric twins. `None` when the index cannot answer and the
+/// nodes have to be read.
+fn index_keys(prop: &str, value: &PropertyValue) -> Option<Vec<PropertyValue>> {
+    if indexable(prop, value) { value.numeric_twins() } else { None }
+}
+
 fn indexable(prop: &str, value: &PropertyValue) -> bool {
     u16::try_from(prop.len()).is_ok()
         && matches!(
@@ -1389,24 +1398,27 @@ impl Graph {
         let mut must_read = filter.label.is_some();
 
         for (prop, val) in &filter.eq {
-            if !indexable(prop, val) {
+            let Some(keys) = index_keys(prop, val) else {
                 must_read = true;
                 continue;
+            };
+            let mut by_prop: HashSet<NodeId> = HashSet::new();
+            for key in &keys {
+                by_prop.extend(self.get_all_nodes_by_property(prop, key).await?);
             }
-            let by_prop: HashSet<NodeId> = self.get_all_nodes_by_property(prop, val).await?.into_iter().collect();
             set = Some(intersect(set, by_prop));
             if set.as_ref().is_some_and(|s| s.is_empty()) {
                 return Ok(set);
             }
         }
         for (prop, values) in &filter.any_of {
-            if !values.iter().all(|v| indexable(prop, v)) {
+            let Some(keys) = values.iter().map(|v| index_keys(prop, v)).collect::<Option<Vec<_>>>() else {
                 must_read = true;
                 continue;
-            }
+            };
             let mut by_prop: HashSet<NodeId> = HashSet::new();
-            for v in values {
-                by_prop.extend(self.get_all_nodes_by_property(prop, v).await?);
+            for key in keys.iter().flatten() {
+                by_prop.extend(self.get_all_nodes_by_property(prop, key).await?);
             }
             set = Some(intersect(set, by_prop));
             if set.as_ref().is_some_and(|s| s.is_empty()) {
@@ -1468,24 +1480,20 @@ impl Graph {
     async fn small_seed(&self, filter: &NodeFilter) -> Result<Option<Vec<NodeId>>> {
         let mut best: Option<Vec<NodeId>> = None;
         let bound = |best: &Option<Vec<NodeId>>| best.as_ref().map_or(SEED_PROBE_LIMIT, |b| b.len());
-        for (prop, value) in &filter.eq {
-            if !indexable(prop, value) {
+        // A value of `eq` is a list of one value with its twins, like `any_of`.
+        let predicates = filter
+            .eq
+            .iter()
+            .map(|(p, v)| (p, std::slice::from_ref(v)))
+            .chain(filter.any_of.iter().map(|(p, vs)| (p, vs.as_slice())));
+        'lists: for (prop, values) in predicates {
+            let Some(keys) = values.iter().map(|v| index_keys(prop, v)).collect::<Option<Vec<_>>>() else {
                 continue;
-            }
-            if let Some(ids) = self.storage.get_nodes_by_property_up_to(prop, value, bound(&best)).await?
-                && best.as_ref().is_none_or(|b| ids.len() < b.len())
-            {
-                best = Some(ids);
-            }
-        }
-        'lists: for (prop, values) in &filter.any_of {
-            if !values.iter().all(|v| indexable(prop, v)) {
-                continue;
-            }
+            };
             let limit = bound(&best);
             let mut ids: Vec<NodeId> = Vec::new();
-            for value in values {
-                match self.storage.get_nodes_by_property_up_to(prop, value, limit - ids.len()).await? {
+            for key in keys.iter().flatten() {
+                match self.storage.get_nodes_by_property_up_to(prop, key, limit - ids.len()).await? {
                     Some(more) => ids.extend(more),
                     None => continue 'lists,
                 }

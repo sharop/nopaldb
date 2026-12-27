@@ -282,7 +282,7 @@ pub(crate) async fn execute_one_hop_pattern_with(
 
     let mut matches = Vec::new();
     while let Some(m) = traversal.next().await? {
-        if source.properties.iter().all(|(k, v)| m.source.properties.get(k) == Some(v)) {
+        if source.properties.iter().all(|(k, v)| m.source.properties.get(k).is_some_and(|x| x.same_value(v))) {
             matches.push(m);
         }
     }
@@ -381,7 +381,7 @@ impl<'a> PatternMatchStream for TraverseStream<'a> {
                     if self.scope.as_ref().is_some_and(|s| !s.admits_edge(&edge)) { continue; }
                     // Filtrar por propiedades inline de la arista, e.g. -[r:TRANS {amount: 1000}]->
                     if !self.edge_properties.is_empty()
-                        && self.edge_properties.iter().any(|(k, v)| edge.properties.get(k) != Some(v))
+                        && self.edge_properties.iter().any(|(k, v)| !edge.properties.get(k).is_some_and(|x| x.same_value(v)))
                     {
                         continue;
                     }
@@ -403,7 +403,7 @@ impl<'a> PatternMatchStream for TraverseStream<'a> {
                         }
                         // Filtrar por propiedades inline del nodo destino, e.g. (b {active: true})
                         if !self.target_properties.is_empty()
-                            && self.target_properties.iter().any(|(k, v)| target.properties.get(k) != Some(v))
+                            && self.target_properties.iter().any(|(k, v)| !target.properties.get(k).is_some_and(|x| x.same_value(v)))
                         {
                             continue;
                         }
