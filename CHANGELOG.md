@@ -27,12 +27,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - una variable de relación repetida en un `MATCH` es un error;
   - dos cláusulas `MATCH` pueden seguir ligando la misma relación.
 
+- **`profile` de un patrón de varios saltos con agregación: `bindings_emitted`
+  ya no es 0 (#547).** Cuenta los caminos que pasan el `where`, como sin
+  agregación.
+
+### Performance
+- **Un patrón de varios saltos poda con todo el `where` al expandir
+  (#547).** Hasta ahora solo se adelantaban las comparaciones de una
+  variable con un literal; el resto esperaba al `where` final, después de
+  materializar todos los caminos (con un nodo intermedio de grado `d`, `d²`
+  caminos por nodo). Ahora:
+  - las conjunciones de varias variables (`c.seq = b.seq + 1`,
+    `r1.w < r2.w`), y las de una con aritmética o `not`, se evalúan en el
+    salto fijo que liga la última de sus variables. Solo una conjunción
+    falsa descarta el camino; si su evaluación falla (`/ 0`, un texto en
+    una suma), el camino sigue y el `where` final decide en su orden, así
+    que un error puede desaparecer, nunca aparecer (contrato 5b). Esperan al
+    `where` final las que tienen funciones, `exists`, búsquedas o
+    `path.*`, las que liga un salto con cuantificador y las que tienen
+    variables de otro patrón;
+  - las comparaciones con un literal sobre una variable de arista
+    (`r.w < 3`) también podan en su salto;
+  - cada candidato se prueba extendiendo el camino en el sitio y se clona
+    solo si pasa (antes se clonaba el camino entero, con sus nodos, por
+    cada arista candidata);
+  - las aristas de un nodo se leen una vez por salto, ya filtradas por tipo
+    y propiedades en línea, aunque lleguen a él varios caminos.
+
+  Las filas y su orden no cambian. `explain` lista las conjunciones
+  adelantadas en *Expansion filters* (`at c: c.seq = (b.seq + 1)`), y
+  `bindings_examined` de `profile` cuenta los caminos que llegan al `where`
+  final, así que baja cuando estas conjunciones podan.
+
 ### Documentation
 - `docs/CYPHER.md` y `docs/es/CYPHER.md`: las relaciones distintas de un `MATCH`, y una
   diferencia que el traductor no cierra: un salto de longitud variable
   sigue caminos simples (no repite nodos), donde Cypher solo no repite
   relaciones, y puede compartir arista con un salto fijo del mismo
   `MATCH` (#545). `NQL_SEMANTICS.md` y `SEMANTICA_NQL.md` remiten a eso.
+- `NQL_SEMANTICS.md` y `SEMANTICA_NQL.md` (contrato 5b): qué conjunciones
+  se adelantan al expandir, con la regla de error, y qué cuenta
+  `bindings_examined` (#547).
 
 ### Testing
 - `cypher_distinct_relationships_test`: la traducción de cada forma
@@ -42,6 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   filas de `execute_cypher` y `count(*)` contra una enumeración por
   fuerza bruta de aristas distintas por `MATCH`, en 12 grafos sembrados
   con aristas paralelas, lazos y ciclos, con y sin dirección.
+- `nql_expansion_pushdown_test` (#547): las filas de cuatro cadenas de dos
+  saltos (también sin dirección, con unión de tipos y con un cuantificador)
+  con 16 condiciones, en 8 grafos sembrados con aristas paralelas, lazos,
+  ciclos, NaN, `2` y `2.0`, textos y propiedades ausentes, contra una
+  referencia que evalúa cada camino aparte con los ids fijos, y en el mismo
+  orden. Una consulta solo puede fallar si la referencia falla. Los
+  caminos sin `where` se comparan con una enumeración desde la lista de
+  aristas. También dentro de un universo, con variables de arista,
+  variables repetidas, `count(*)`, `profile` y `explain`.
 
 ## [0.11.20] - 2026-12-27
 

@@ -928,17 +928,6 @@ impl LinearPatternBinding {
             }
         }
     }
-
-    /// Como [`Self::bind_node_var`], para variables de arista repetidas.
-    fn bind_edge_var(&mut self, var: &str, edge: &Edge) -> bool {
-        match self.edge_vars.get(var) {
-            Some(bound) => bound.id == edge.id,
-            None => {
-                self.edge_vars.insert(var.to_string(), edge.clone());
-                true
-            }
-        }
-    }
 }
 
 /// Estado de frontera para BFS acotado en rutas cuantificadas (F1).
@@ -2779,6 +2768,9 @@ impl<'a> Executor<'a> {
                 rows.push(binding);
             }
         }
+        self.update_path_profile(|metrics| {
+            metrics.bindings_emitted = rows.len();
+        });
 
         let implicit;
         let keys: &[Expression] = match &query.group_by {
@@ -3365,6 +3357,7 @@ impl<'a> Executor<'a> {
             ExpansionFilters::of(query)
         };
         let mut node_cache: HashMap<NodeId, Option<Node>> = HashMap::new();
+        let early = filters.schedule(pattern);
 
         let mut bindings = Vec::new();
         let mut source_stream = self.seeded_source_stream(query, source_pattern).await?;
@@ -3391,6 +3384,9 @@ impl<'a> Executor<'a> {
             {
                 continue;
             }
+            if !self.early_passes(&binding, &early[0]) {
+                continue;
+            }
             bindings.push(binding);
         }
 
@@ -3415,7 +3411,9 @@ impl<'a> Executor<'a> {
             // Dispatch: fixed hop vs. quantified BFS (F1)
             bindings = match &rel_pattern.quantifier {
                 None => {
-                    self.expand_linear_hop(bindings, rel_pattern, target_pattern, &filters, &mut node_cache).await?
+                    let early = &early[hop_idx.div_ceil(2)];
+                    self.expand_linear_hop(bindings, rel_pattern, target_pattern, &filters, early, &mut node_cache)
+                        .await?
                 }
                 Some(q) => self.expand_quantified_hop(bindings, rel_pattern, q, target_pattern).await?,
             };
@@ -3435,42 +3433,66 @@ impl<'a> Executor<'a> {
         Ok(true)
     }
 
-    /// Expande exactamente un hop en el patrón lineal.
-    /// Comportamiento idéntico al loop original — extraído para reusar en dispatch.
+    /// Si `binding` no queda descartado por las conjunciones adelantadas
+    /// (`ExpansionFilters::early`): solo un `Ok(false)` lo descarta; con un
+    /// error se conserva y el WHERE final decide.
+    fn early_passes(&self, binding: &LinearPatternBinding, early: &[&Expression]) -> bool {
+        early.iter().all(|e| !matches!(self.evaluate_linear_pattern_condition(binding, e), Ok(false)))
+    }
+
+    /// Expande exactamente un salto fijo del patrón lineal.
+    ///
+    /// Las aristas de cada nodo se leen una vez por salto, ya filtradas por
+    /// tipo y propiedades en línea, aunque lleguen a él varios caminos; el
+    /// orden es el de siempre, así que las filas salen en el mismo orden. Cada
+    /// candidato se prueba extendiendo el binding en el sitio (arista, nodo y
+    /// las variables nuevas) y deshaciendo después: solo se clona el que pasa
+    /// los predicados del destino, de la arista y las conjunciones que este
+    /// salto termina de ligar (`early`).
     async fn expand_linear_hop(
         &self,
         bindings: Vec<LinearPatternBinding>,
         rel: &RelationshipPattern,
         target: &NodePattern,
         filters: &ExpansionFilters,
+        early: &[&Expression],
         node_cache: &mut HashMap<NodeId, Option<Node>>,
     ) -> Result<Vec<LinearPatternBinding>> {
         let mut next_bindings = Vec::new();
         let target_filters = target.variable.as_deref().map(|v| filters.of_var(v)).unwrap_or(&[]);
+        let edge_filters = rel.variable.as_deref().map(|v| filters.of_var(v)).unwrap_or(&[]);
         let target_ids = target.variable.as_deref().and_then(|v| filters.ids_of(v));
+        let mut adjacency: HashMap<NodeId, std::sync::Arc<Vec<Edge>>> = HashMap::new();
 
-        for binding in bindings {
-            let current_node = binding.nodes.last().ok_or_else(|| {
-                NopalError::QueryExecutionError("Linear pattern binding missing current node".into())
-            })?;
+        for mut binding in bindings {
+            let current = binding
+                .nodes
+                .last()
+                .ok_or_else(|| NopalError::QueryExecutionError("Linear pattern binding missing current node".into()))?
+                .id;
 
-            let candidate_edges = self.get_edges_for_direction(current_node.id, &rel.direction).await?;
-            for edge in candidate_edges {
-                if !rel.matches_type(&edge.edge_type) {
-                    continue;
+            let candidate_edges = match adjacency.get(&current) {
+                Some(edges) => edges.clone(),
+                None => {
+                    let mut edges = self.get_edges_for_direction(current, &rel.direction).await?;
+                    // Propiedades inline de la arista, `-[:T {w: 1}]->`.
+                    // Hasta 0.8.3 este salto no las miraba (un salto y los
+                    // cuantificadores sí).
+                    edges.retain(|edge| {
+                        rel.matches_type(&edge.edge_type)
+                            && rel.properties.iter().all(|(k, v)| edge.properties.get(k).is_some_and(|x| x.same_value(v)))
+                    });
+                    let edges = std::sync::Arc::new(edges);
+                    adjacency.insert(current, edges.clone());
+                    edges
                 }
-                // Propiedades inline de la arista, `-[:T {w: 1}]->`. Hasta
-                // 0.8.3 este salto no las miraba (un salto y los
-                // cuantificadores sí).
-                if rel.properties.iter().any(|(k, v)| !edge.properties.get(k).is_some_and(|x| x.same_value(v))) {
-                    continue;
-                }
-
+            };
+            for edge in candidate_edges.iter() {
                 let next_node_id = match rel.direction {
                     Direction::Outgoing => edge.target,
                     Direction::Incoming => edge.source,
                     Direction::Bidirectional => {
-                        if edge.source == current_node.id { edge.target } else { edge.source }
+                        if edge.source == current { edge.target } else { edge.source }
                     }
                 };
 
@@ -3482,31 +3504,57 @@ impl<'a> Executor<'a> {
                 if let std::collections::hash_map::Entry::Vacant(slot) = node_cache.entry(next_node_id) {
                     slot.insert(self.graph.get_node(next_node_id).await.ok());
                 }
-                let Some(next_node) = node_cache.get(&next_node_id).cloned().flatten() else {
+                let Some(next_node) = node_cache.get(&next_node_id).and_then(Option::as_ref) else {
                     continue;
                 };
-
-                if !self.node_matches_pattern(&next_node, target) {
+                if !self.node_matches_pattern(next_node, target) {
                     continue;
                 }
 
-                let mut next_binding = binding.clone();
-                next_binding.edges.push(edge.clone());
-                next_binding.nodes.push(next_node.clone());
-
-                if let Some(var) = &rel.variable
-                    && !next_binding.bind_edge_var(var, &edge) {
-                        continue;
-                    }
-                if let Some(var) = &target.variable
-                    && !next_binding.bind_node_var(var, &next_node) {
-                        continue;
-                    }
-
-                if !self.binding_passes(&next_binding, target_filters)? {
-                    continue;
+                // Una variable ya ligada (repetida en el patrón) tiene que
+                // ser la misma arista o el mismo nodo; una nueva se liga
+                // aquí y se quita al deshacer.
+                let new_edge_var = match &rel.variable {
+                    Some(v) => match binding.edge_vars.get(v) {
+                        Some(bound) if bound.id != edge.id => continue,
+                        Some(_) => None,
+                        None => Some(v),
+                    },
+                    None => None,
+                };
+                let new_node_var = match &target.variable {
+                    Some(v) => match binding.node_vars.get(v) {
+                        Some(bound) if bound.id != next_node_id => continue,
+                        Some(_) => None,
+                        None => Some(v),
+                    },
+                    None => None,
+                };
+                binding.edges.push(edge.clone());
+                binding.nodes.push(next_node.clone());
+                if let Some(v) = new_edge_var {
+                    binding.edge_vars.insert(v.clone(), edge.clone());
                 }
-                next_bindings.push(next_binding);
+                if let Some(v) = new_node_var {
+                    binding.node_vars.insert(v.clone(), next_node.clone());
+                }
+
+                let passes = self.binding_passes(&binding, target_filters)
+                    .and_then(|ok| Ok(ok && self.binding_passes(&binding, edge_filters)?))
+                    .map(|ok| ok && self.early_passes(&binding, early));
+                if matches!(passes, Ok(true)) {
+                    next_bindings.push(binding.clone());
+                }
+
+                if let Some(v) = new_edge_var {
+                    binding.edge_vars.remove(v);
+                }
+                if let Some(v) = new_node_var {
+                    binding.node_vars.remove(v);
+                }
+                binding.edges.pop();
+                binding.nodes.pop();
+                passes?;
             }
         }
 
@@ -6669,19 +6717,36 @@ impl<'a> Executor<'a> {
                     && !self.query_uses_quoted_path_vm(&query)
                 {
                     let filters = ExpansionFilters::of(&query);
-                    let parts: Vec<String> = pattern
-                        .elements
-                        .iter()
-                        .filter_map(|e| match e {
+                    // Por variable (de nodo, o de arista de un salto fijo),
+                    // y después las conjunciones que se evalúan al ligar un
+                    // nodo (`ExpansionFilters::schedule`).
+                    let mut parts: Vec<String> = Vec::new();
+                    let mut seen = HashSet::new();
+                    for element in &pattern.elements {
+                        let var = match element {
                             PatternElement::Node(n) => n.variable.as_deref(),
-                            _ => None,
-                        })
-                        .filter(|v| !filters.of_var(v).is_empty())
-                        .map(|v| {
+                            PatternElement::Relationship(r) if r.quantifier.is_none() => r.variable.as_deref(),
+                            PatternElement::Relationship(_) => None,
+                        };
+                        if let Some(v) = var
+                            && seen.insert(v)
+                            && !filters.of_var(v).is_empty()
+                        {
                             let conds: Vec<String> = filters.of_var(v).iter().map(describe_comparison).collect();
-                            format!("{v}: {}", conds.join(" and "))
-                        })
-                        .collect();
+                            parts.push(format!("{v}: {}", conds.join(" and ")));
+                        }
+                    }
+                    let nodes = pattern.elements.iter().filter_map(|e| match e {
+                        PatternElement::Node(n) => Some(n),
+                        _ => None,
+                    });
+                    for (k, (node, early)) in nodes.zip(filters.schedule(pattern)).enumerate() {
+                        if !early.is_empty() {
+                            let at = node.variable.clone().unwrap_or_else(|| format!("node {k}"));
+                            let conds: Vec<String> = early.iter().map(|e| describe_comparison(e)).collect();
+                            parts.push(format!("at {at}: {}", conds.join(" and ")));
+                        }
+                    }
                     if !parts.is_empty() {
                         explanation.push_str(&format!(
                             "\nExpansion filters: {}; applied while expanding, the rows do not change",
@@ -8695,6 +8760,15 @@ impl JoinKey {
 struct ExpansionFilters {
     by_var: HashMap<String, Vec<Expression>>,
     ids: HashMap<String, HashSet<NodeId>>,
+    /// Las demás conjunciones del WHERE que se pueden evaluar al expandir:
+    /// propiedades, literales y operadores (también aritmética, `not` y
+    /// comparaciones entre variables), con sus variables. Se evalúan en el
+    /// salto que liga la última de ellas ([`Self::schedule`]). Pueden fallar
+    /// (`/ 0`, un texto en una suma), y por eso solo un `Ok(false)` descarta
+    /// el candidato: con un error se conserva y el WHERE final decide, en su
+    /// orden. Así una optimización puede hacer desaparecer un error (otra
+    /// conjunción descarta la fila), nunca hacerlo aparecer.
+    early: Vec<(HashSet<String>, Expression)>,
 }
 
 impl ExpansionFilters {
@@ -8709,7 +8783,13 @@ impl ExpansionFilters {
         let mut parts = Vec::new();
         root_conjuncts(&filter.condition, &mut parts);
         for part in parts {
-            let Some(var) = single_var_comparison(part) else { continue };
+            let Some(var) = single_var_comparison(part) else {
+                let mut vars = HashSet::new();
+                if pure_vars(part, &mut vars) && !vars.is_empty() {
+                    out.early.push((vars, part.clone()));
+                }
+                continue;
+            };
             if let Some(ids) = id_restriction(part, &var) {
                 let entry = out.ids.entry(var.clone()).or_insert_with(|| ids.clone());
                 entry.retain(|id| ids.contains(id));
@@ -8725,6 +8805,65 @@ impl ExpansionFilters {
 
     fn ids_of(&self, var: &str) -> Option<&HashSet<NodeId>> {
         self.ids.get(var)
+    }
+
+    /// Qué conjunciones de [`Self::early`] evaluar en cada nodo de un patrón
+    /// lineal: la posición `k` es el nodo `k` (0 = el origen, `k` = el
+    /// destino del salto `k`). Cada una va en el primer nodo en el que todas
+    /// sus variables (de nodo o de arista) están ligadas, y se evalúa una
+    /// vez. Si ese nodo lo alcanza un salto con cuantificador, no se adelanta:
+    /// queda para el WHERE final. Una conjunción con variables de otro
+    /// patrón del `from` nunca queda ligada aquí y tampoco se adelanta.
+    fn schedule<'f>(&'f self, pattern: &Pattern) -> Vec<Vec<&'f Expression>> {
+        let mut bound: HashSet<&str> = HashSet::new();
+        let mut done = vec![false; self.early.len()];
+        let mut out = Vec::new();
+        let mut fixed = true;
+        for element in &pattern.elements {
+            match element {
+                PatternElement::Relationship(rel) => {
+                    fixed = rel.quantifier.is_none();
+                    if fixed && let Some(v) = &rel.variable {
+                        bound.insert(v);
+                    }
+                }
+                PatternElement::Node(node) => {
+                    if let Some(v) = &node.variable {
+                        bound.insert(v);
+                    }
+                    let mut ready = Vec::new();
+                    for (i, (vars, expr)) in self.early.iter().enumerate() {
+                        if !done[i] && vars.iter().all(|v| bound.contains(v.as_str())) {
+                            done[i] = true;
+                            if fixed {
+                                ready.push(expr);
+                            }
+                        }
+                    }
+                    out.push(ready);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Las variables de una expresión hecha solo de literales, propiedades
+/// (`v.p`, no `path.*`) y operadores; `false` si contiene otra cosa
+/// (funciones, `exists`, búsquedas), que no se adelanta.
+fn pure_vars(expr: &Expression, out: &mut HashSet<String>) -> bool {
+    match expr {
+        Expression::Literal(_) => true,
+        Expression::Property { variable, .. } => {
+            if variable == "path" {
+                return false;
+            }
+            out.insert(variable.clone());
+            true
+        }
+        Expression::BinaryOp { left, right, .. } => pure_vars(left, out) && pure_vars(right, out),
+        Expression::UnaryOp { expr, .. } => pure_vars(expr, out),
+        _ => false,
     }
 }
 
@@ -8777,8 +8916,10 @@ fn single_var_comparison(expr: &Expression) -> Option<String> {
     }
 }
 
-/// Texto de un predicado de expansión para EXPLAIN (solo la forma que
-/// admite `single_var_comparison`).
+/// Texto de un predicado de expansión para EXPLAIN: comparaciones,
+/// aritmética y `not` (lo que admiten `single_var_comparison` y
+/// `pure_vars`); un operando que es a su vez una operación va entre
+/// paréntesis.
 fn describe_comparison(expr: &Expression) -> String {
     match expr {
         Expression::BinaryOp { left, op: BinaryOperator::And, right } => {
@@ -8792,7 +8933,8 @@ fn describe_comparison(expr: &Expression) -> String {
                 Expression::Property { variable, property } => format!("{variable}.{property}"),
                 Expression::Literal(PropertyValue::String(s)) => format!("{s:?}"),
                 Expression::Literal(v) => format!("{v}"),
-                other => format!("{other:?}"),
+                Expression::BinaryOp { .. } => format!("({})", describe_comparison(e)),
+                other => describe_comparison(other),
             };
             let symbol = match op {
                 BinaryOperator::Eq => "=",
@@ -8806,10 +8948,23 @@ fn describe_comparison(expr: &Expression) -> String {
                 BinaryOperator::Contains => "contains",
                 BinaryOperator::StartsWith => "starts with",
                 BinaryOperator::EndsWith => "ends with",
-                _ => "?",
+                BinaryOperator::Add => "+",
+                BinaryOperator::Sub => "-",
+                BinaryOperator::Mul => "*",
+                BinaryOperator::Div => "/",
+                BinaryOperator::Mod => "%",
+                BinaryOperator::And | BinaryOperator::Or => unreachable!("handled above"),
             };
             format!("{} {symbol} {}", side(left), side(right))
         }
+        Expression::UnaryOp { op: UnaryOperator::Not, expr } => format!("not ({})", describe_comparison(expr)),
+        Expression::UnaryOp { op: UnaryOperator::Neg, expr } => match expr.as_ref() {
+            Expression::BinaryOp { .. } => format!("-({})", describe_comparison(expr)),
+            other => format!("-{}", describe_comparison(other)),
+        },
+        Expression::Property { variable, property } => format!("{variable}.{property}"),
+        Expression::Literal(PropertyValue::String(s)) => format!("{s:?}"),
+        Expression::Literal(v) => format!("{v}"),
         other => format!("{other:?}"),
     }
 }
