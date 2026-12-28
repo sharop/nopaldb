@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+- **Cypher: un `MATCH` ya no liga la misma relación dos veces (#545).** En
+  Cypher las relaciones de un `MATCH` son distintas; en NQL dos saltos
+  pueden ligar la misma arista, y el traductor pasaba el patrón tal cual.
+  `MATCH (x)-[:CUIDA]->(m)<-[:CUIDA]-(y)` daba también `x = y` por la misma
+  arista (4 filas donde Cypher da 2), y un lazo servía para dos saltos.
+  Ahora, por cada par de saltos fijos de un `MATCH` que podrían ligar la
+  misma arista (tipos que se cruzan, o alguno sin tipo), la traducción
+  agrega `r1.id <> r2.id`; una relación sin variable recibe un nombre
+  `r1`, `r2`, … que no aparece en la consulta. Cambios visibles:
+  - esas consultas dan menos filas (las de Cypher), y su `to_nql` lleva el
+    `where` nuevo; con tipos disjuntos la traducción no cambia;
+  - `RETURN *` con nombres generados se traduce a `all(x), all(m), …` con
+    las variables del usuario, para que las relaciones nombradas por el
+    traductor no salgan como columnas;
+  - una variable de relación repetida en un `MATCH` es un error;
+  - dos cláusulas `MATCH` pueden seguir ligando la misma relación.
+
+### Documentation
+- `docs/CYPHER.md` y `docs/es/CYPHER.md`: las relaciones distintas de un `MATCH`, y una
+  diferencia que el traductor no cierra: un salto de longitud variable
+  sigue caminos simples (no repite nodos), donde Cypher solo no repite
+  relaciones, y puede compartir arista con un salto fijo del mismo
+  `MATCH` (#545). `NQL_SEMANTICS.md` y `SEMANTICA_NQL.md` remiten a eso.
+
+### Testing
+- `cypher_distinct_relationships_test`: la traducción de cada forma
+  (cadena, varios patrones, variables del usuario, tipos disjuntos y que
+  se cruzan, sin tipo, tres saltos, nombres que chocan, `RETURN *`, dos
+  `MATCH`, cuantificador, patrón como condición), los rechazos, y las
+  filas de `execute_cypher` y `count(*)` contra una enumeración por
+  fuerza bruta de aristas distintas por `MATCH`, en 12 grafos sembrados
+  con aristas paralelas, lazos y ciclos, con y sin dirección.
+
 ## [0.11.20] - 2026-12-27
 
 ### Added

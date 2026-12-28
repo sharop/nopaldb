@@ -73,6 +73,18 @@ En detalle:
   unión `:A|B`; largo variable con las dos cotas (`*2`, `*1..3`, `*..3`);
   varios patrones y varios `MATCH`, que comparten variables. Un `WHERE`
   dentro de un patrón se suma al `WHERE` de la consulta.
+- **Relaciones distintas (0.11.21):** como en Cypher, un `MATCH` no liga la
+  misma relación dos veces. En NQL dos saltos pueden compartir arista, así
+  que por cada par de saltos fijos de un `MATCH` que podrían casar la misma
+  arista (tipos que se cruzan, o un salto sin tipo) la traducción agrega
+  `r1.id <> r2.id`, y nombra `r1`, `r2`, … a las relaciones sin variable
+  (un nombre que no aparece en la consulta).
+  `MATCH (x)-[:CUIDA]->(m)<-[:CUIDA]-(y)` queda
+  `find … from (x)-[r1:CUIDA]->(m)<-[r2:CUIDA]-(y) where r1.id <> r2.id`.
+  Los saltos de tipos disjuntos se traducen como antes. Dos cláusulas
+  `MATCH` sí pueden ligar la misma relación, como en Cypher. `RETURN *`
+  lista solo tus variables (`all(x), all(m), …`). Una variable de relación
+  repetida en un `MATCH` es un error.
 - **Expresiones:** literales (strings, enteros en cualquier base, flotantes,
   booleanos, `null`, listas), `n.prop`, `= <> < <= > >=`, `AND OR NOT`, `IN`
   con una lista literal, `STARTS WITH`, `ENDS WITH`, `CONTAINS`,
@@ -116,6 +128,12 @@ En detalle:
   nodos sin `edad`, que Cypher descarta. Para el resultado de Cypher:
   `a.edad IS NOT NULL AND NOT a.edad = 3`.
 - **`sum` de enteros** es flotante (`8.0`, no `8`).
+- **Relaciones de largo variable** siguen caminos simples en NQL, que no
+  pasan dos veces por un nodo; Cypher solo prohíbe usar dos veces una
+  relación. En un ciclo `a→b→c→a`, `MATCH (x {n: 'a'})-[*3]->(y)` da `a` en
+  Cypher y ninguna fila aquí, y `*1..3` da `b, c` en vez de `b, c, a`. Un
+  salto de largo variable y uno fijo del mismo `MATCH` también pueden usar
+  aquí la misma arista: NQL no tiene cómo pedir lo contrario.
 - **Nodos de clase.** Desde 0.11.5 `(n:Etiqueta)` no admite nodos de clase
   (`NodeKind::Class`, p. ej. un `owl:Class` importado); en NQL se piden con
   `is_class(n)`.
