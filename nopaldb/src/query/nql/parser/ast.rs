@@ -559,8 +559,8 @@ pub enum BinaryOperator {
     Gt,    // >
     LtEq,  // <=
     GtEq,  // >=
-    /// `x in [a, b]`: el RHS es `Literal(PropertyValue::List)`. Igualdad
-    /// estricta elemento a elemento, como `=` (`Int(1)` no es `Float(1.0)`).
+    /// `x in [a, b]`: el RHS es `Literal(PropertyValue::List)`. Compara cada
+    /// elemento como `=`, por valor (`1` es `1.0`, #540).
     In,
     NotIn,
     /// `x contains "s"`, `x starts with "s"`, `x ends with "s"`: subcadena
