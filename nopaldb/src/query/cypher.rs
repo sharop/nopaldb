@@ -23,6 +23,13 @@
 //! - Una propiedad ausente no es `null` en NQL: `n.x = 1` es falso, y
 //!   `NOT n.x = 1` es verdadero, donde Cypher da `null` y descarta la fila.
 //! - `(n:Label)` no admite nodos de clase (0.11.5, #411).
+//! - Un salto con cuantificador sigue caminos simples (no repite nodos);
+//!   Cypher solo no repite relaciones (#545).
+//!
+//! Lo que sí cierra: en Cypher un `MATCH` no liga la misma relación dos
+//! veces, y en NQL dos saltos pueden ligar la misma arista. Por cada par de
+//! saltos fijos de un `MATCH` que podrían ligar la misma arista, el
+//! traductor agrega `r1.id <> r2.id` (#545); ver [`Translator::distinct_edges`].
 
 use open_cypher::ast::{
     BinaryOperator, ClauseKind, Expr, ExprKind, IntegerRadix, IsPredicate, LabelExpression,
@@ -50,12 +57,24 @@ struct Translator<'a> {
     src: &'a str,
 }
 
-/// Lo que un `MATCH` aporta: patrones y condiciones (su `WHERE` y los
+/// Lo que los `MATCH` aportan: patrones y condiciones (su `WHERE` y los
 /// `WHERE` dentro de los patrones).
 #[derive(Default)]
 struct Matched {
     patterns: Vec<String>,
     conditions: Vec<String>,
+    /// Las variables que escribió el usuario, en orden de aparición: lo que
+    /// `RETURN *` devuelve cuando hay nombres generados.
+    variables: Vec<String>,
+    /// Si alguna relación recibió un nombre generado (`*` lo mostraría).
+    generated: bool,
+}
+
+/// Un salto fijo de un `MATCH` (sin cuantificador): su variable y sus tipos
+/// (`None` = cualquier tipo).
+struct FixedHop {
+    variable: Option<String>,
+    types: Option<Vec<String>>,
 }
 
 impl Translator<'_> {
@@ -92,6 +111,7 @@ impl Translator<'_> {
 
         let clauses = &regular.head.kind.clauses;
         let mut matched = Matched::default();
+        let mut taken = words(self.src);
         let mut projection = None;
         for (i, clause) in clauses.iter().enumerate() {
             match &clause.kind {
@@ -102,11 +122,18 @@ impl Translator<'_> {
                     if m.mode.is_some() || !m.hints.is_empty() {
                         return Err(self.unsupported("MATCH modes and hints", clause.span));
                     }
+                    let (mut names, distinct) = self.distinct_edges(&m.pattern.parts, &mut taken)?;
+                    matched.generated |= names.iter().any(Option::is_some);
+                    let mut names = names.drain(..);
                     for part in &m.pattern.parts {
-                        matched.patterns.push(self.pattern(part, &mut matched.conditions)?);
+                        let pattern = self.pattern(part, &mut names, &mut matched)?;
+                        matched.patterns.push(pattern);
                     }
                     if let Some(w) = &m.where_clause {
                         matched.conditions.push(self.expr(w)?);
+                    }
+                    if let Some(distinct) = distinct {
+                        matched.conditions.push(distinct);
                     }
                 }
                 ClauseKind::Return(r) if i + 1 == clauses.len() && !matched.patterns.is_empty() => {
@@ -139,7 +166,7 @@ impl Translator<'_> {
             return Err(NopalError::QueryParseError("Cypher: the query must end with RETURN".into()));
         };
 
-        let mut nql = format!("find {} from {}", self.projection(projection)?, matched.patterns.join(", "));
+        let mut nql = format!("find {} from {}", self.projection(projection, &matched)?, matched.patterns.join(", "));
         match matched.conditions.as_slice() {
             [] => {}
             [one] => nql.push_str(&format!(" where {one}")),
@@ -154,7 +181,7 @@ impl Translator<'_> {
 
     // ── RETURN ────────────────────────────────────────────────────────
 
-    fn projection(&self, p: &ProjectionClause) -> Result<String> {
+    fn projection(&self, p: &ProjectionClause, matched: &Matched) -> Result<String> {
         let aggregates = p.items.iter().any(|i| match &i.kind {
             ProjectionItemKind::Expression { expression, .. } => has_aggregate(expression),
             _ => false,
@@ -162,6 +189,15 @@ impl Translator<'_> {
         let mut items = Vec::with_capacity(p.items.len());
         for item in &p.items {
             items.push(match &item.kind {
+                // `*` de NQL también daría las relaciones con nombre
+                // generado: se nombran las variables del usuario.
+                ProjectionItemKind::Wildcard if matched.generated => {
+                    if matched.variables.is_empty() {
+                        return Err(self.unsupported("RETURN * without variables", item.span));
+                    }
+                    let all: Vec<String> = matched.variables.iter().map(|v| format!("all({v})")).collect();
+                    all.join(", ")
+                }
                 ProjectionItemKind::Wildcard => "*".to_string(),
                 ProjectionItemKind::Expression { expression, alias } => {
                     let alias = alias.as_ref().map(|a| self.identifier(&a.kind.text, a.span)).transpose()?;
@@ -242,7 +278,83 @@ impl Translator<'_> {
 
     // ── MATCH ─────────────────────────────────────────────────────────
 
-    fn pattern(&self, part: &PatternPart, conditions: &mut Vec<String>) -> Result<String> {
+    /// Las relaciones de un `MATCH` que no pueden ligar la misma arista.
+    ///
+    /// En Cypher un `MATCH` no liga la misma relación dos veces; en NQL dos
+    /// saltos de un patrón, o dos patrones de un `from`, sí pueden. Por cada
+    /// par de saltos fijos de la cláusula que podrían ligar la misma arista
+    /// (tipos que se cruzan, o alguno sin tipo) se pide `a.id <> b.id`. Los
+    /// pares de tipos disjuntos no lo necesitan, y así la traducción de esas
+    /// consultas no cambia. Entre dos cláusulas `MATCH` no hay restricción,
+    /// como en Cypher.
+    ///
+    /// Devuelve, por cada relación del `MATCH` en orden, el nombre generado
+    /// que debe llevar (`Some` solo si no tiene variable y entra en un par),
+    /// y la condición. Un salto con cuantificador no tiene variable en NQL ni
+    /// forma de pedir que no comparta arista: sigue caminos simples, que no
+    /// repiten nodos (documentado en `docs/CYPHER.md`).
+    fn distinct_edges(
+        &self,
+        parts: &[PatternPart],
+        taken: &mut std::collections::HashSet<String>,
+    ) -> Result<(Vec<Option<String>>, Option<String>)> {
+        // Por relación: el índice de su salto fijo, o `None` si tiene cuantificador.
+        let mut slots: Vec<Option<usize>> = Vec::new();
+        let mut hops: Vec<FixedHop> = Vec::new();
+        for part in parts {
+            for factor in &part.kind.path.kind.factors {
+                let PathFactorKind::Relationship(r) = &factor.kind else { continue };
+                if r.legacy_quantifier.is_some() || r.graph_quantifier.is_some() {
+                    slots.push(None);
+                    continue;
+                }
+                let variable = r.variable.as_ref().map(|v| v.kind.text.clone());
+                if let Some(v) = &variable
+                    && hops.iter().any(|h| h.variable.as_ref() == Some(v))
+                {
+                    return Err(NopalError::QueryParseError(format!(
+                        "Cypher: relationship variable `{v}` is used twice in one MATCH, \
+                         where a relationship is bound once: `{}`",
+                        self.text(factor.span)
+                    )));
+                }
+                let types = r.labels.as_ref().map(|l| self.rel_types(l)).transpose()?;
+                slots.push(Some(hops.len()));
+                hops.push(FixedHop { variable, types });
+            }
+        }
+        let overlap = |a: &FixedHop, b: &FixedHop| match (&a.types, &b.types) {
+            (Some(x), Some(y)) => x.iter().any(|t| y.contains(t)),
+            _ => true,
+        };
+        let mut pairs = Vec::new();
+        for i in 0..hops.len() {
+            for j in i + 1..hops.len() {
+                if overlap(&hops[i], &hops[j]) {
+                    pairs.push((i, j));
+                }
+            }
+        }
+        let mut names: Vec<Option<String>> = vec![None; hops.len()];
+        for &(i, j) in &pairs {
+            for k in [i, j] {
+                if hops[k].variable.is_none() && names[k].is_none() {
+                    names[k] = Some(fresh(taken));
+                }
+            }
+        }
+        let name = |k: usize| names[k].clone().or_else(|| hops[k].variable.clone()).unwrap_or_default();
+        let distinct: Vec<String> = pairs.iter().map(|&(i, j)| format!("{}.id <> {}.id", name(i), name(j))).collect();
+        let per_relationship = slots.into_iter().map(|s| s.and_then(|k| names[k].clone())).collect();
+        Ok((per_relationship, (!distinct.is_empty()).then(|| distinct.join(" and "))))
+    }
+
+    fn pattern(
+        &self,
+        part: &PatternPart,
+        names: &mut impl Iterator<Item = Option<String>>,
+        matched: &mut Matched,
+    ) -> Result<String> {
         if part.kind.binding.is_some() {
             return Err(self.unsupported("a path variable (`p = …`)", part.span));
         }
@@ -252,8 +364,11 @@ impl Translator<'_> {
         let mut out = String::new();
         for factor in &part.kind.path.kind.factors {
             match &factor.kind {
-                PathFactorKind::Node(n) => out.push_str(&self.node(n, factor.span, conditions)?),
-                PathFactorKind::Relationship(r) => out.push_str(&self.relationship(r, factor.span, conditions)?),
+                PathFactorKind::Node(n) => out.push_str(&self.node(n, factor.span, matched)?),
+                PathFactorKind::Relationship(r) => {
+                    let name = names.next().flatten();
+                    out.push_str(&self.relationship(r, factor.span, name, matched)?);
+                }
                 PathFactorKind::LegacyShortest { .. } => {
                     return Err(NopalError::QueryParseError(format!(
                         "Cypher: shortestPath is not supported; NQL has `find path(a, b) from (a), (b) where …`: `{}`",
@@ -266,10 +381,15 @@ impl Translator<'_> {
         Ok(out)
     }
 
-    fn node(&self, n: &NodePattern, span: Span, conditions: &mut Vec<String>) -> Result<String> {
+    fn node(&self, n: &NodePattern, span: Span, matched: &mut Matched) -> Result<String> {
+        let conditions = &mut matched.conditions;
         let mut out = String::from("(");
         if let Some(v) = &n.variable {
-            out.push_str(&self.identifier(&v.kind.text, v.span)?);
+            let v = self.identifier(&v.kind.text, v.span)?;
+            if !matched.variables.contains(&v) {
+                matched.variables.push(v.clone());
+            }
+            out.push_str(&v);
         }
         if let Some(labels) = &n.labels {
             match &labels.kind {
@@ -294,10 +414,25 @@ impl Translator<'_> {
         Ok(out)
     }
 
-    fn relationship(&self, r: &RelationshipPattern, span: Span, conditions: &mut Vec<String>) -> Result<String> {
+    /// `generated`: el nombre que lleva una relación sin variable que
+    /// [`Self::distinct_edges`] necesita nombrar.
+    fn relationship(
+        &self,
+        r: &RelationshipPattern,
+        span: Span,
+        generated: Option<String>,
+        matched: &mut Matched,
+    ) -> Result<String> {
+        let conditions = &mut matched.conditions;
         let mut inner = String::new();
         if let Some(v) = &r.variable {
-            inner.push_str(&self.identifier(&v.kind.text, v.span)?);
+            let v = self.identifier(&v.kind.text, v.span)?;
+            if !matched.variables.contains(&v) {
+                matched.variables.push(v.clone());
+            }
+            inner.push_str(&v);
+        } else if let Some(g) = generated {
+            inner.push_str(&g);
         }
         if let Some(labels) = &r.labels {
             inner.push(':');
@@ -482,9 +617,11 @@ impl Translator<'_> {
         let [part] = p.parts.as_slice() else {
             return Err(self.unsupported("a pattern with several parts as a condition", span));
         };
-        let mut conditions = Vec::new();
-        let pattern = self.pattern(part, &mut conditions)?;
-        if !conditions.is_empty() {
+        // Un solo salto: no hay par de relaciones que separar, y las
+        // variables del patrón son las de fuera (no cuentan para `RETURN *`).
+        let mut inner = Matched::default();
+        let pattern = self.pattern(part, &mut std::iter::empty(), &mut inner)?;
+        if !inner.conditions.is_empty() {
             return Err(self.unsupported("WHERE inside a pattern used as a condition", span));
         }
         Ok(format!("exists({pattern})"))
@@ -620,6 +757,23 @@ impl Translator<'_> {
             Err(self.unsupported("this name (NQL names are letters, digits and `_`)", span))
         }
     }
+}
+
+/// Las palabras de la consulta (letras, dígitos y `_`): un nombre generado
+/// no puede ser ninguna, para no chocar con una variable, una propiedad o
+/// una palabra clave.
+fn words(src: &str) -> std::collections::HashSet<String> {
+    src.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// Un nombre `r1`, `r2`, … que no está en `taken`; lo agrega.
+fn fresh(taken: &mut std::collections::HashSet<String>) -> String {
+    let name = (1..).map(|i| format!("r{i}")).find(|n| !taken.contains(n)).expect("unbounded");
+    taken.insert(name.clone());
+    name
 }
 
 /// Si `e` contiene una llamada a un agregado.

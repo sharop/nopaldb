@@ -443,3 +443,7 @@ required-features = ["embeddings-index"]
 [[test]]
 name = "cypher_read_only_test"
 required-features = ["cypher"]
+
+[[test]]
+name = "cypher_distinct_relationships_test"
+required-features = ["cypher"]

@@ -74,6 +74,17 @@ In detail:
   `:A|B`; variable length with both bounds (`*2`, `*1..3`, `*..3`); several
   patterns and several `MATCH` clauses, which share variables. A `WHERE`
   inside a pattern joins the query's `WHERE`.
+- **Distinct relationships (0.11.21):** as in Cypher, one `MATCH` does not
+  bind the same relationship twice. NQL hops can share an edge, so for every
+  pair of fixed hops of a `MATCH` that could match the same edge (types that
+  overlap, or a hop without a type) the translation adds
+  `r1.id <> r2.id`, naming relationships without a variable `r1`, `r2`, …
+  (a name not used elsewhere in the query). `MATCH (x)-[:CUIDA]->(m)<-[:CUIDA]-(y)`
+  becomes `find … from (x)-[r1:CUIDA]->(m)<-[r2:CUIDA]-(y) where r1.id <> r2.id`.
+  Hops of disjoint types translate as before. Two `MATCH` clauses may bind
+  the same relationship, as in Cypher. `RETURN *` lists only your variables
+  (`all(x), all(m), …`). A relationship variable used twice in one `MATCH`
+  is an error.
 - **Expressions:** literals (strings, integers in any base, floats, booleans,
   `null`, lists), `n.prop`, `= <> < <= > >=`, `AND OR NOT`, `IN` with a
   literal list, `STARTS WITH`, `ENDS WITH`, `CONTAINS`, `+ - * / %`,
@@ -116,6 +127,12 @@ In detail:
   without `edad`, where Cypher drops them. Write
   `a.edad IS NOT NULL AND NOT a.edad = 3` to get the Cypher result.
 - **`sum` of integers** is a float (`8.0`, not `8`).
+- **Variable-length relationships** follow simple paths in NQL, which never
+  visit a node twice; Cypher only forbids using a relationship twice. On a
+  cycle `a→b→c→a`, `MATCH (x {n: 'a'})-[*3]->(y)` gives `a` in Cypher and no
+  row here, and `*1..3` gives `b, c` instead of `b, c, a`. A variable-length
+  hop and a fixed hop of the same `MATCH` may also use the same edge here:
+  NQL has no way to ask otherwise.
 - **Class nodes.** `(n:Label)` does not match class nodes (`NodeKind::Class`,
   e.g. an imported `owl:Class`) since 0.11.5; add `is_class(n)` in NQL to get
   them.
