@@ -54,6 +54,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - las aristas de un nodo se leen una vez por salto, ya filtradas por tipo
     y propiedades en línea, aunque lleguen a él varios caminos.
 
+  Las filas y su orden no cambian. `explain` lista las conjunciones
+  adelantadas en *Expansion filters* (`at c: c.seq = (b.seq + 1)`), y
+  `bindings_examined` de `profile` cuenta los caminos que llegan al `where`
+  final, así que baja cuando estas conjunciones podan.
+
 - **Un patrón de varios saltos que agrega ya no guarda sus caminos
   (#549).** Con el último salto fijo y sin `path(a, b)`, cada camino que
   pasa el `where` se suma a su grupo mientras se expande: el grupo lleva un
@@ -71,10 +76,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - las agregaciones de los demás caminos (un salto, nodos) usan los mismos
     acumuladores.
 
-  Las filas y su orden no cambian. `explain` lista las conjunciones
-  adelantadas en *Expansion filters* (`at c: c.seq = (b.seq + 1)`), y
-  `bindings_examined` de `profile` cuenta los caminos que llegan al `where`
-  final, así que baja cuando estas conjunciones podan.
+- **Una cadena de dos saltos con una igualdad entre sus extremos se une por
+  hash (#551).** `(a)-[e]-(m)-[f]-(b)` con una igualdad en el `and` raíz
+  del `where` entre un lado que lee `a` o `e` y otro que lee `f` o `b`
+  (`b.n = a.n + 1`, `f.w = e.w`) se expandía hasta `b` desde cada camino
+  `(a)-[e]-(m)` y filtraba después: con un `m` de grado `d`, `d²` caminos
+  por nodo. Ahora se lee como dos patrones unidos por `m` y esa igualdad,
+  como si se escribiera `(a)-[e]-(m), (m)-[f]-(b)`: primero los caminos
+  `(a)-[e]-(m)`, después `(m)-[f]-(b)` desde cada `m` al que llegaron, una
+  vez, y la unión por hash; el costo deja de crecer con el grado. Las
+  filas, su orden y los errores son los de expandir la cadena:
+  - a diferencia de la unión de varios patrones, no tiene el tope de
+    `Graph::max_join_rows`, porque la cadena no lo tiene;
+  - si la clave falla en alguna fila (`b.n = a.n / 0`), se agrupa solo por
+    `m`, en vez de pasar al ciclo anidado;
+  - un `m` sin variable recibe una que no sale en las filas ni en `find *`;
+  - las filas se arman extendiendo la de la izquierda en el sitio, sin
+    copiar sus mapas, y una agregación las recibe una a una (#549);
+  - guarda los caminos `(a)-[e]-(m)` y los `(m)-[f]-(b)` de cada `m`, así
+    que la memoria crece con las aristas que lee, también al agregar: con
+    60 000 nodos, unos 15 % más que expandir, en menos de la mitad del
+    tiempo.
+
+  No se reescriben las cadenas con un cuantificador, con tres saltos o más,
+  con una variable repetida, con `path(a, b)`, funciones de camino,
+  búsquedas o `return`. `explain` lo dice en *Chain join*, con la clave y
+  las partes del `where` que aplica la unión; *Expansion filters* lista
+  solo las que se aplican al expandir cada mitad. `bindings_examined` de
+  `profile` cuenta las filas de la unión que llegan al `where` final, igual
+  que al expandir.
 
 ### Documentation
 - `docs/CYPHER.md` y `docs/es/CYPHER.md`: las relaciones distintas de un `MATCH`, y una
@@ -88,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NQL_SEMANTICS.md` y `SEMANTICA_NQL.md`: la agregación de un patrón de
   varios saltos no guarda los caminos, y cuándo falla una agregación que
   solo lee el `having` (#549).
+- `NQL_SEMANTICS.md` y `SEMANTICA_NQL.md`: qué cadenas de dos saltos se
+  unen por hash y qué garantiza (#551).
 
 ### Testing
 - `cypher_distinct_relationships_test`: la traducción de cada forma
@@ -118,6 +150,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `where`, cero caminos y `profile`.
 - `nql_two_hops`: consulta `fan`, que agrega todos los caminos de dos
   saltos.
+- `nql_chain_join_test` (#551): seis cadenas de dos saltos (con y sin
+  dirección, unión de tipos, variables de arista, un nodo de en medio sin
+  variable y propiedades en línea) con 14 consultas (listas, nodos,
+  `limit`, `distinct`, `order by`, agregaciones con `having`, claves que
+  fallan, errores del `where`, también con agregación), en 30 grafos
+  sembrados con aristas
+  paralelas, lazos, NaN, `-0.0`, `2` y `2.0`, textos y propiedades
+  ausentes, fila por fila contra la misma consulta con la igualdad escrita
+  `(…) = true`, que se expande; una igualdad entre enteros contra los
+  caminos enumerados desde la lista de aristas; una parte falsa que
+  descarta la fila antes de otra que falla; sin tope de filas; los
+  contadores de `profile`; y qué cadenas dice `explain` que se unen, y
+  con qué partes del `where`.
+- `nql_two_hops`: consultas `consecutive_from_one` (un solo origen) y
+  `fan_all_equal` (una igualdad que cumplen todos los caminos).
 
 ## [0.11.20] - 2026-12-27
 
