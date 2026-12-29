@@ -18,7 +18,10 @@
 //!   todos los caminos, sin `where`);
 //! - `size`: lectores por número (un salto, control);
 //! - `editor`: números por editor (un salto, control);
-//! - `editor_run`: el mismo editor en dos números consecutivos.
+//! - `editor_run`: el mismo editor en dos números consecutivos;
+//! - `consecutive_from_one`: `consecutive` desde un solo número;
+//! - `fan_all_equal`: `fan` con una igualdad entre los extremos que todos
+//!   los caminos cumplen.
 //!
 //! Después, un barrido por grado: grupos de 4 lectores que reaparecen cada
 //! `G` números y nunca en dos consecutivos, así que `consecutive` da cero
@@ -48,7 +51,7 @@ fn env(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-const QUERIES: [(&str, &str); 8] = [
+const QUERIES: [(&str, &str); 10] = [
     ("degree", "find r.code, count(i) from (r:Reader)-[:READS]->(i:Issue)"),
     (
         "pairs",
@@ -68,6 +71,14 @@ const QUERIES: [(&str, &str); 8] = [
     (
         "editor_run",
         "find i.num, j.num, r.code from (i:Issue)<-[:EDITS]-(r:Reader)-[:EDITS]->(j:Issue) where j.num = i.num + 1",
+    ),
+    (
+        "consecutive_from_one",
+        "find i.num, j.num, count(r) from (i:Issue)<-[:READS]-(r:Reader)-[:READS]->(j:Issue) where i.num = 600 and j.num = i.num + 1",
+    ),
+    (
+        "fan_all_equal",
+        "find i.num, count(*) from (i:Issue)<-[:READS]-(r:Reader)-[:READS]->(j:Issue) where j.num * 0 = i.num * 0",
     ),
 ];
 

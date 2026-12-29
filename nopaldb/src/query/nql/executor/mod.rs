@@ -2798,20 +2798,35 @@ impl<'a> Executor<'a> {
         // Una agregación va al ritmo de la expansión: cada ligadura completa
         // se suma a su grupo y no se guarda. `path(a, b)` necesita las filas
         // antes (`attach_path_values` es async), así que con él se guardan.
+        let split = self.chain_split(&query, pattern);
         if is_aggregate_query(&query) && path_calls(&query).is_ok_and(|calls| calls.is_empty()) {
             let mut groups = self.pattern_groups(&query)?;
             let mut examined = 0;
-            self.linear_pattern_into(&query, pattern, &mut |binding| {
+            let mut sink = |binding: Cow<'_, LinearPatternBinding>| {
                 examined += 1;
                 self.group_binding(&mut groups, &query, &binding)
-            })
-            .await?;
+            };
+            match &split {
+                Some(split) => self.chain_join_into(&query, split, &mut sink).await?,
+                None => self.linear_pattern_into(&query, pattern, &mut sink).await?,
+            }
             self.update_path_profile(|metrics| {
                 metrics.bindings_examined = examined;
             });
             return self.finish_groups(groups, &query);
         }
-        let mut bindings = self.execute_linear_pattern_bindings(&query, pattern).await?;
+        let mut bindings = match &split {
+            Some(split) => {
+                let mut out = Vec::new();
+                self.chain_join_into(&query, split, &mut |binding| {
+                    out.push(binding.into_owned());
+                    Ok(())
+                })
+                .await?;
+                out
+            }
+            None => self.execute_linear_pattern_bindings(&query, pattern).await?,
+        };
         self.update_path_profile(|metrics| {
             metrics.bindings_examined = bindings.len();
         });
@@ -2820,6 +2835,202 @@ impl<'a> Executor<'a> {
             return self.aggregate_bindings(bindings, &query);
         }
         self.build_query_result_from_bindings(bindings, &query)
+    }
+
+    /// La cadena `(a)-[e]-(m)-[f]-(b)` partida en `m`, si se puede leer como
+    /// dos patrones unidos por hash (#551). Hace falta que sean dos saltos
+    /// fijos, con variables distintas, y que una parte del `and` raíz del
+    /// `where` sea una igualdad entre un lado que lee `a` o `e` y otro que
+    /// lee `f` o `b` (`b.n = a.n + 1`). Sin ella la unión solo agruparía por
+    /// `m`, que es lo que ya hace la expansión. Quedan fuera lo que la unión
+    /// de varios patrones no admite (`return`, funciones de camino, la VM,
+    /// `path(a, b)`) y las búsquedas, que siembran la cadena desde `a`.
+    ///
+    /// Con más saltos el corte podría ir en cualquier nodo de en medio, y
+    /// elegirlo pide estimar tamaños; se dejó para cuando haga falta.
+    fn chain_split(&self, query: &Query, pattern: &Pattern) -> Option<ChainSplit> {
+        let [
+            PatternElement::Node(a),
+            PatternElement::Relationship(e),
+            PatternElement::Node(m),
+            PatternElement::Relationship(f),
+            PatternElement::Node(b),
+        ] = pattern.elements.as_slice()
+        else {
+            return None;
+        };
+        if e.quantifier.is_some()
+            || f.quantifier.is_some()
+            || query.from.patterns.len() != 1
+            || query.return_expr.is_some()
+            || where_vector_search(query).is_some()
+            || self.query_uses_quoted_path_vm(query)
+            || self.query_uses_path_metadata(query)
+            || projections_contain_path_reducer(&query.find.projections)
+            || query.find.projections.iter().any(|p| match p {
+                Projection::Expression { expr, .. } => expr_contains_path_embedding_fn(expr),
+                _ => false,
+            })
+            || query.filter.as_ref().is_some_and(|w| {
+                expr_contains_path_reducer(&w.condition)
+                    || expr_contains_path_semantic_filter(&w.condition)
+                    || expr_contains_path_embedding_fn(&w.condition)
+            })
+            || !path_calls(query).is_ok_and(|calls| calls.is_empty())
+        {
+            return None;
+        }
+        let named: Vec<&str> = [&a.variable, &e.variable, &m.variable, &f.variable, &b.variable]
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if named.iter().collect::<HashSet<_>>().len() != named.len() {
+            return None;
+        }
+        let junction = m.variable.clone().unwrap_or_else(|| CHAIN_JUNCTION.to_string());
+        let mut middle = m.clone();
+        middle.variable = Some(junction.clone());
+        let prefix = Pattern {
+            elements: vec![
+                pattern.elements[0].clone(),
+                pattern.elements[1].clone(),
+                PatternElement::Node(middle.clone()),
+            ],
+        };
+        let suffix = Pattern {
+            elements: vec![PatternElement::Node(middle), pattern.elements[3].clone(), pattern.elements[4].clone()],
+        };
+        let plan = JoinFilterPlan::of(query);
+        let ready: Vec<&Expression> = plan.conjuncts.iter().map(|(expr, _)| *expr).collect();
+        let (left_vars, right_vars) = (pattern_variables(&prefix), pattern_variables(&suffix));
+        let keys = JoinKeys::of(&ready, &left_vars, &right_vars);
+        let crossing: Vec<String> = plan
+            .conjuncts
+            .iter()
+            .filter(|(_, vars)| !vars.is_subset(&left_vars) && !vars.is_subset(&right_vars))
+            .map(|(expr, _)| expr.to_string())
+            .collect();
+        let beyond = |expr: &Expression| {
+            let mut vars = HashSet::new();
+            plain_variables(expr, &mut vars);
+            vars.iter().any(|v| *v != junction)
+        };
+        let equalities: Vec<String> = keys
+            .equalities
+            .iter()
+            .filter(|(left, right)| beyond(left) && beyond(right))
+            .map(|(left, right)| format!("{left} = {right}"))
+            .collect();
+        if equalities.is_empty() {
+            return None;
+        }
+        Some(ChainSplit { prefix, suffix, synthetic: m.variable.is_none(), junction, equalities, crossing })
+    }
+
+    /// Las filas de la cadena partida en `split`, en el orden y con la forma
+    /// que da la expansión del patrón entero (#551). Primero se leen los
+    /// caminos `(a)-[e]-(m)`; después `(m)-[f]-(b)` solo desde los `m` a los
+    /// que llegaron, cada uno una vez; y cada camino de la
+    /// izquierda se une con los de la derecha que tienen su `m` y su clave.
+    ///
+    /// El orden es el de la cadena: las filas salen por camino de la
+    /// izquierda, y para cada uno, los de la derecha de su `m` en el orden de
+    /// sus aristas, que es el de la expansión. La clave solo agrupa: cada fila
+    /// pasa por todas las partes del `where` que la unión puede aplicar, y
+    /// solo una falsa la descarta (docs/NQL_SEMANTICS.md §3). Si la clave da
+    /// error en alguna fila (`b.n = a.n / 0`), se agrupa solo por `m`, como
+    /// la expansión, en vez de pasar al ciclo anidado. A diferencia de la
+    /// unión de varios patrones, no tiene el tope de `max_join_rows`: la
+    /// cadena no lo tiene.
+    async fn chain_join_into<F>(&self, query: &Query, split: &ChainSplit, sink: &mut F) -> Result<()>
+    where
+        F: FnMut(Cow<'_, LinearPatternBinding>) -> Result<()> + Send,
+    {
+        let left = self.execute_linear_pattern_bindings(query, &split.prefix).await?;
+        let mut seen = HashSet::new();
+        let middles: Vec<Node> = left
+            .iter()
+            .filter_map(|row| row.node_vars.get(&split.junction))
+            .filter(|node| seen.insert(node.id))
+            .map(|node| Node::clone(node))
+            .collect();
+        if middles.is_empty() {
+            return Ok(());
+        }
+        let mut right = Vec::new();
+        self.linear_pattern_from_into(query, &split.suffix, Some(middles), &mut |row| {
+            right.push(row.into_owned());
+            Ok(())
+        })
+        .await?;
+        if right.is_empty() {
+            return Ok(());
+        }
+
+        let plan = JoinFilterPlan::of(query);
+        let filters: Vec<&Expression> = plan.conjuncts.iter().map(|(expr, _)| *expr).collect();
+        let keys = JoinKeys::of(&filters, &pattern_variables(&split.prefix), &pattern_variables(&split.suffix));
+        let by_middle = |rows: &[LinearPatternBinding]| -> Vec<Option<Vec<JoinKey>>> {
+            rows.iter()
+                .map(|row| row.node_vars.get(&split.junction).map(|n| vec![JoinKey::Node(n.id)]))
+                .collect()
+        };
+        let (left_keys, right_keys) =
+            match (self.join_keys_of(&left, &keys, Side::Left)?, self.join_keys_of(&right, &keys, Side::Right)?) {
+                (Some(l), Some(r)) => (l, r),
+                _ => (by_middle(&left), by_middle(&right)),
+            };
+        let mut groups: HashMap<Vec<JoinKey>, Vec<usize>> = HashMap::new();
+        for (i, key) in right_keys.into_iter().enumerate() {
+            if let Some(key) = key {
+                groups.entry(key).or_default().push(i);
+            }
+        }
+        // Cada fila de la izquierda se extiende en el sitio con las de la
+        // derecha de su grupo, se presta a `sink` y se deshace la extensión,
+        // como en el último salto de la expansión: unir no copia mapas.
+        // Las variables son distintas en toda la cadena y todas las filas de
+        // la derecha ligan las mismas, así que cada una sobrescribe las de
+        // la anterior y no hace falta quitarlas.
+        let mut joined = LinearPatternBinding {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            node_vars: HashMap::new(),
+            edge_vars: HashMap::new(),
+            origin: Vec::new(),
+            computed: Vec::new(),
+        };
+        for (row, key) in left.iter().zip(left_keys) {
+            let Some(group) = key.as_ref().and_then(|k| groups.get(k)) else {
+                continue;
+            };
+            joined.clone_from(row);
+            if split.synthetic {
+                joined.node_vars.remove(CHAIN_JUNCTION);
+            }
+            let (nodes, edges) = (joined.nodes.len(), joined.edges.len());
+            for &i in group {
+                let other = &right[i];
+                joined.nodes.extend(other.nodes.iter().skip(1).cloned());
+                joined.edges.extend(other.edges.iter().cloned());
+                for (var, node) in &other.node_vars {
+                    if *var != split.junction {
+                        joined.node_vars.insert(var.clone(), Arc::clone(node));
+                    }
+                }
+                for (var, edge) in &other.edge_vars {
+                    joined.edge_vars.insert(var.clone(), Arc::clone(edge));
+                }
+                let passes =
+                    !filters.iter().any(|f| matches!(self.evaluate_linear_pattern_condition(&joined, f), Ok(false)));
+                let sunk = if passes { sink(Cow::Borrowed(&joined)) } else { Ok(()) };
+                joined.nodes.truncate(nodes);
+                joined.edges.truncate(edges);
+                sunk?;
+            }
+        }
+        Ok(())
     }
 
     /// Agrega las filas de un patrón de varios saltos o de varios patrones
@@ -3501,6 +3712,21 @@ impl<'a> Executor<'a> {
     where
         F: FnMut(Cow<'_, LinearPatternBinding>) -> Result<()> + Send,
     {
+        self.linear_pattern_from_into(query, pattern, None, sink).await
+    }
+
+    /// Como [`Self::linear_pattern_into`], pero con `sources` como los nodos
+    /// de origen, en ese orden, en vez de los que da la consulta.
+    async fn linear_pattern_from_into<F>(
+        &self,
+        query: &Query,
+        pattern: &Pattern,
+        sources: Option<Vec<Node>>,
+        sink: &mut F,
+    ) -> Result<()>
+    where
+        F: FnMut(Cow<'_, LinearPatternBinding>) -> Result<()> + Send,
+    {
         #[allow(clippy::manual_is_multiple_of)]
         if pattern.elements.is_empty() || pattern.elements.len() % 2 == 0 {
             return Err(NopalError::QueryExecutionError(
@@ -3530,7 +3756,10 @@ impl<'a> Executor<'a> {
         let early = filters.schedule(pattern);
 
         let mut bindings = Vec::new();
-        let mut source_stream = self.seeded_source_stream(query, source_pattern).await?;
+        let mut source_stream = match sources {
+            Some(nodes) => self.scoped_nodes(Box::new(operators::VecNodesStream::new(nodes))),
+            None => self.seeded_source_stream(query, source_pattern).await?,
+        };
         while let Some(node) = source_stream.next().await? {
             if !self.node_matches_pattern(&node, source_pattern) {
                 continue;
@@ -6902,6 +7131,12 @@ impl<'a> Executor<'a> {
                 }
                 // Predicates applied while expanding a multi-hop pattern
                 // (#214 phase 2b): they prune, the rows do not change.
+                // Una cadena que se une por hash (#551) se expande en dos
+                // mitades, y lo que cruza de una a otra se aplica en la unión.
+                let chain = query.from.patterns.first().and_then(|p| {
+                    self.chain_split(&query, p)
+                        .filter(|_| self.determine_execution_mode(&query, p) == ExecutionMode::LinearBindings)
+                });
                 if let Some(pattern) = query.from.patterns.first()
                     && pattern.elements.len() > 3
                     && !self.query_uses_quoted_path_vm(&query)
@@ -6926,13 +7161,27 @@ impl<'a> Executor<'a> {
                             parts.push(format!("{v}: {}", conds.join(" and ")));
                         }
                     }
-                    let nodes = pattern.elements.iter().filter_map(|e| match e {
-                        PatternElement::Node(n) => Some(n),
-                        _ => None,
-                    });
-                    for (k, (node, early)) in nodes.zip(filters.schedule(pattern)).enumerate() {
-                        if !early.is_empty() {
-                            let at = node.variable.clone().unwrap_or_else(|| format!("node {k}"));
+                    let nodes: Vec<&NodePattern> = pattern
+                        .elements
+                        .iter()
+                        .filter_map(|e| match e {
+                            PatternElement::Node(n) => Some(n),
+                            _ => None,
+                        })
+                        .collect();
+                    // (mitad, primer nodo de la mitad en el patrón entero).
+                    let halves: Vec<(&Pattern, usize)> = match &chain {
+                        Some(split) => vec![(&split.prefix, 0), (&split.suffix, 1)],
+                        None => vec![(pattern, 0)],
+                    };
+                    for (h, (half, offset)) in halves.into_iter().enumerate() {
+                        for (j, early) in filters.schedule(half).into_iter().enumerate() {
+                            // El nodo de en medio ya salió en la primera mitad.
+                            if early.is_empty() || (h > 0 && j == 0) {
+                                continue;
+                            }
+                            let k = offset + j;
+                            let at = nodes[k].variable.clone().unwrap_or_else(|| format!("node {k}"));
                             let conds: Vec<String> = early.iter().map(|e| describe_comparison(e)).collect();
                             parts.push(format!("at {at}: {}", conds.join(" and ")));
                         }
@@ -6943,6 +7192,17 @@ impl<'a> Executor<'a> {
                             parts.join("; ")
                         ));
                     }
+                }
+                // Two hops with an equality across the ends (#551).
+                if let Some(split) = &chain {
+                    let middle = if split.synthetic { "the middle node".to_string() } else { split.junction.clone() };
+                    explanation.push_str(&format!(
+                        "\nChain join: read as two patterns, the second from each {middle} the first reaches, \
+                         joined by hash on {middle}, {}; the join keeps rows with {}; the rows and their order \
+                         do not change",
+                        split.equalities.join(", "),
+                        split.crossing.join(" and ")
+                    ));
                 }
                 // One hop (#389): the source predicates run before expanding.
                 if query.from.patterns.len() == 1
@@ -8836,6 +9096,28 @@ fn in_from_order(rows: Vec<LinearPatternBinding>, sets: &[Vec<LinearPatternBindi
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     keyed.into_iter().map(|(_, row)| row).collect()
 }
+
+/// Una cadena de dos saltos leída como dos patrones unidos por hash
+/// (`Executor::chain_split`).
+struct ChainSplit {
+    /// `(a)-[e]-(m)`.
+    prefix: Pattern,
+    /// `(m)-[f]-(b)`.
+    suffix: Pattern,
+    /// La variable de `m`; [`CHAIN_JUNCTION`] si el nodo no tiene.
+    junction: String,
+    synthetic: bool,
+    /// Para EXPLAIN: las igualdades entre los extremos que dan la clave.
+    equalities: Vec<String>,
+    /// Para EXPLAIN: las partes del `where` que leen las dos mitades, que se
+    /// aplican en la unión.
+    crossing: Vec<String>,
+}
+
+/// La variable que se le da al nodo de en medio de una cadena cuando no
+/// tiene (`(a)-[:T]->()-[:T]->(b)`). Lleva un espacio, que ninguna variable
+/// de la consulta puede tener, y se quita de cada fila al unirla.
+const CHAIN_JUNCTION: &str = " middle";
 
 /// Lo que necesita una unión de dos lados (#349).
 struct JoinStep<'a> {
