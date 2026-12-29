@@ -29,7 +29,8 @@ use crate::Transaction;
 use crate::index::IndexType as GraphIndexType;
 use crate::planner::PlanNode;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
 
 // Re-export result types
 pub use result::{QueryResult, Row, AddResult, DeleteResult, UpdateResult, ProfileResult};
@@ -900,10 +901,13 @@ impl ScoreKind {
 
 #[derive(Clone, Debug)]
 struct LinearPatternBinding {
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
-    node_vars: HashMap<String, Node>,
-    edge_vars: HashMap<String, Edge>,
+    // Los nodos y aristas se comparten (`Arc`) entre las ligaduras que salen
+    // de un mismo camino y con las cachés de la expansión: clonar una
+    // ligadura copia punteros, no propiedades.
+    nodes: Vec<Arc<Node>>,
+    edges: Vec<Arc<Edge>>,
+    node_vars: HashMap<String, Arc<Node>>,
+    edge_vars: HashMap<String, Arc<Edge>>,
     /// En una unión de varios patrones reordenada (#349): de qué ligadura
     /// de cada patrón viene esta fila, como (patrón, índice). Vacío fuera de
     /// ella.
@@ -919,21 +923,93 @@ impl LinearPatternBinding {
     /// se pisa: `(a)-[:T]->(b)-[:T]->(a)` exige que las dos `a` sean el mismo
     /// nodo. Hasta 0.9.3 la segunda sobrescribía a la primera y el patrón
     /// devolvía caminos que no cerraban (#293). Devuelve `false` si choca.
-    fn bind_node_var(&mut self, var: &str, node: &Node) -> bool {
+    fn bind_node_var(&mut self, var: &str, node: &Arc<Node>) -> bool {
         match self.node_vars.get(var) {
             Some(bound) => bound.id == node.id,
             None => {
-                self.node_vars.insert(var.to_string(), node.clone());
+                self.node_vars.insert(var.to_string(), Arc::clone(node));
                 true
             }
         }
     }
 }
 
+/// La agregación de las ligaduras de un patrón mientras se producen: por
+/// grupo, la primera ligadura (para las claves y lo que no es agregación) y
+/// un acumulador por agregación que se lee, en vez de todas sus filas.
+struct PatternGroups<'q> {
+    keys: Vec<Expression>,
+    /// Cada llamada a una agregación SQL que se lee (de `find` o una hoja del
+    /// `having`), con lo que calcula o el error de una llamada mal formada,
+    /// que solo se da si se lee.
+    aggregates: Vec<(&'q Expression, std::result::Result<group_ops::AggregateSpec<'q>, String>)>,
+    groups: Vec<PatternGroup>,
+    index: group_ops::GroupIndex,
+    /// Si algo se lee en la primera ligadura del grupo y no es una clave.
+    needs_first: bool,
+    /// Las ligaduras que cumplieron el `where` (`bindings_emitted`).
+    emitted: usize,
+}
+
+struct PatternGroup {
+    /// Los valores de las claves, en el orden de `PatternGroups::keys`.
+    key: Vec<PropertyValue>,
+    /// La primera ligadura, si `needs_first`.
+    first: Option<LinearPatternBinding>,
+    accumulators: Vec<group_ops::Accumulator>,
+}
+
+/// Registra `expr` si es una llamada a una agregación SQL.
+fn push_aggregate<'q>(
+    expr: &'q Expression,
+    out: &mut Vec<(&'q Expression, std::result::Result<group_ops::AggregateSpec<'q>, String>)>,
+) {
+    if let Expression::FunctionCall { name, args } = expr
+        && let Some(spec) = group_ops::AggregateSpec::of(name, args)
+    {
+        out.push((expr, spec));
+    }
+}
+
+/// Las agregaciones entre las hojas de una condición del `having`.
+fn having_aggregates<'q>(
+    expr: &'q Expression,
+    out: &mut Vec<(&'q Expression, std::result::Result<group_ops::AggregateSpec<'q>, String>)>,
+) {
+    for leaf in having_leaves(expr) {
+        push_aggregate(leaf, out);
+    }
+}
+
+/// Las hojas de una condición del `having`: lo que `value_ops::condition` y
+/// `value_ops::scalar` no descomponen (todo lo que no es una operación
+/// binaria o unaria).
+fn having_leaves(expr: &Expression) -> Vec<&Expression> {
+    match expr {
+        Expression::BinaryOp { left, right, .. } => {
+            let mut out = having_leaves(left);
+            out.extend(having_leaves(right));
+            out
+        }
+        Expression::UnaryOp { expr: inner, .. } => having_leaves(inner),
+        leaf => vec![leaf],
+    }
+}
+
+/// Un salto fijo de un patrón lineal: la relación, el nodo al que llega y
+/// lo que se comprueba al llegar.
+#[derive(Clone, Copy)]
+struct LinearHop<'a> {
+    rel: &'a RelationshipPattern,
+    target: &'a NodePattern,
+    filters: &'a ExpansionFilters,
+    early: &'a [&'a Expression],
+}
+
 /// Estado de frontera para BFS acotado en rutas cuantificadas (F1).
 struct FrontierState {
     binding: LinearPatternBinding,
-    current_node: Node,
+    current_node: Arc<Node>,
     depth: usize,
     visited: HashSet<NodeId>,
 }
@@ -2719,6 +2795,22 @@ impl<'a> Executor<'a> {
         }
 
         self.initialize_path_profile();
+        // Una agregación va al ritmo de la expansión: cada ligadura completa
+        // se suma a su grupo y no se guarda. `path(a, b)` necesita las filas
+        // antes (`attach_path_values` es async), así que con él se guardan.
+        if is_aggregate_query(&query) && path_calls(&query).is_ok_and(|calls| calls.is_empty()) {
+            let mut groups = self.pattern_groups(&query)?;
+            let mut examined = 0;
+            self.linear_pattern_into(&query, pattern, &mut |binding| {
+                examined += 1;
+                self.group_binding(&mut groups, &query, &binding)
+            })
+            .await?;
+            self.update_path_profile(|metrics| {
+                metrics.bindings_examined = examined;
+            });
+            return self.finish_groups(groups, &query);
+        }
         let mut bindings = self.execute_linear_pattern_bindings(&query, pattern).await?;
         self.update_path_profile(|metrics| {
             metrics.bindings_examined = bindings.len();
@@ -2742,7 +2834,22 @@ impl<'a> Executor<'a> {
     /// números (`avg` sin ninguno es nulo); `min` y `max` comparan como el
     /// `order by` y sin valores son nulos. Las columnas llevan el nombre que
     /// les da `name_projections`; `OutputShape` arma el esquema.
+    ///
+    /// Las filas pasan una a una por [`PatternGroups`], igual que cuando la
+    /// agregación va al ritmo de la expansión
+    /// (`execute_linear_multihop_pattern_query`).
     fn aggregate_bindings(&self, bindings: Vec<LinearPatternBinding>, query: &Query) -> Result<QueryResult> {
+        let mut groups = self.pattern_groups(query)?;
+        for binding in &bindings {
+            self.group_binding(&mut groups, query, binding)?;
+        }
+        drop(bindings);
+        self.finish_groups(groups, query)
+    }
+
+    /// El estado vacío de la agregación de `query` sobre ligaduras de
+    /// patrones, o el error si la agregación no está soportada ahí.
+    fn pattern_groups<'q>(&self, query: &'q Query) -> Result<PatternGroups<'q>> {
         for p in &query.find.projections {
             if let Projection::Expression { expr, .. } = p
                 && let Some(bad) = unsupported_in_pattern_aggregate(expr)
@@ -2757,65 +2864,104 @@ impl<'a> Executor<'a> {
                 "path_eval and INIT/GATHER are not supported with aggregations over patterns yet".into(),
             ));
         }
-
-        let mut rows = Vec::new();
-        for binding in bindings {
-            let keep = match &query.filter {
-                Some(filter) => self.evaluate_linear_pattern_condition(&binding, &filter.condition)?,
-                None => true,
-            };
-            if keep {
-                rows.push(binding);
-            }
-        }
-        self.update_path_profile(|metrics| {
-            metrics.bindings_emitted = rows.len();
-        });
-
-        let implicit;
-        let keys: &[Expression] = match &query.group_by {
-            Some(group_by) => &group_by.expressions,
-            None => {
-                implicit = query
-                    .find
-                    .projections
-                    .iter()
-                    .filter_map(|p| match p {
-                        Projection::Expression { expr: e @ Expression::Property { .. }, .. } => Some(e.clone()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                &implicit
-            }
+        let keys = match &query.group_by {
+            Some(group_by) => group_by.expressions.clone(),
+            None => query
+                .find
+                .projections
+                .iter()
+                .filter_map(|p| match p {
+                    Projection::Expression { expr: e @ Expression::Property { .. }, .. } => Some(e.clone()),
+                    _ => None,
+                })
+                .collect(),
         };
-
-        // Grupos en orden de aparición (`group_ops`, #364).
-        let mut groups: Vec<Vec<&LinearPatternBinding>> = group_ops::group_rows(
-            rows.iter().collect(),
-            keys,
-            &mut |row, e| self.evaluate_linear_pattern_expression(row, e),
-        )?
-        .into_iter()
-        .map(|(_, rows)| rows)
-        .collect();
-        // Sin claves y sin filas, `count(*)` es 0: un grupo vacío.
-        if groups.is_empty() && keys.is_empty() {
-            groups.push(Vec::new());
-        }
-
-        let mut columns = Vec::new();
-        let mut out = Vec::new();
+        // Las agregaciones que se leen: las de `find` y las hojas del
+        // `having`, que se evalúan como en `value_ops::condition`.
+        let mut aggregates = Vec::new();
         for p in &query.find.projections {
-            if let Some(name) = p.column_name() {
-                columns.push(name);
+            if let Projection::Expression { expr, .. } = p {
+                push_aggregate(expr, &mut aggregates);
             }
         }
-        for group in &groups {
+        if let Some(having) = &query.having {
+            having_aggregates(&having.condition, &mut aggregates);
+        }
+        // En `find`, lo que no es una agregación es una clave (el validador
+        // lo exige, y las columnas calculadas se arman al final, en
+        // `OutputShape`) y vale lo mismo que su valor en el grupo. El resto,
+        // como una función en el `having` (`degree(a) > 0`), se evalúa en la
+        // primera ligadura del grupo, que entonces se guarda.
+        let read_aside = |e: &Expression| !aggregates.iter().any(|(a, _)| std::ptr::eq(*a, e)) && !keys.contains(e);
+        let mut needs_first = query.find.projections.iter().any(|p| match p {
+            Projection::Expression { expr, .. } => read_aside(expr),
+            _ => false,
+        });
+        if let Some(having) = &query.having {
+            needs_first |= having_leaves(&having.condition).into_iter().any(|leaf| {
+                !matches!(leaf, Expression::Literal(_)) && read_aside(leaf)
+            });
+        }
+        Ok(PatternGroups {
+            keys,
+            aggregates,
+            groups: Vec::new(),
+            index: group_ops::GroupIndex::default(),
+            needs_first,
+            emitted: 0,
+        })
+    }
+
+    /// Suma `binding` a su grupo si cumple el `where`.
+    fn group_binding(&self, groups: &mut PatternGroups<'_>, query: &Query, binding: &LinearPatternBinding) -> Result<()> {
+        if let Some(filter) = &query.filter
+            && !self.evaluate_linear_pattern_condition(binding, &filter.condition)?
+        {
+            return Ok(());
+        }
+        groups.emitted += 1;
+        let mut values = Vec::with_capacity(groups.keys.len());
+        for key in &groups.keys {
+            values.push(self.evaluate_linear_pattern_expression(binding, key)?.unwrap_or(PropertyValue::Null));
+        }
+        let (i, new) = groups.index.group_of(&values);
+        if new {
+            let accumulators = groups.aggregates.iter().map(|_| group_ops::Accumulator::default()).collect();
+            let first = groups.needs_first.then(|| binding.clone());
+            groups.groups.push(PatternGroup { key: values, first, accumulators });
+        }
+        let group = &mut groups.groups[i];
+        for ((_, spec), acc) in groups.aggregates.iter().zip(group.accumulators.iter_mut()) {
+            if let Ok(spec) = spec {
+                acc.feed(spec, binding, &mut |row, e| self.evaluate_linear_pattern_expression(row, e));
+            }
+        }
+        Ok(())
+    }
+
+    /// Las filas de la agregación: una por grupo, con `having`, `distinct`,
+    /// `order by` y `limit`.
+    fn finish_groups(&self, mut groups: PatternGroups<'_>, query: &Query) -> Result<QueryResult> {
+        let emitted = groups.emitted;
+        self.update_path_profile(|metrics| {
+            metrics.bindings_emitted = emitted;
+        });
+        // Sin claves y sin filas, `count(*)` es 0: un grupo vacío.
+        if groups.groups.is_empty() && groups.keys.is_empty() {
+            let accumulators = groups.aggregates.iter().map(|_| group_ops::Accumulator::default()).collect();
+            groups.groups.push(PatternGroup { key: Vec::new(), first: None, accumulators });
+        }
+
+        let names: Vec<Option<String>> = query.find.projections.iter().map(|p| p.column_name()).collect();
+        let columns: Vec<String> = names.iter().flatten().cloned().collect();
+        let mut out = Vec::new();
+        let PatternGroups { keys, aggregates, groups: list, .. } = groups;
+        for mut group in list {
             let mut row = Row::new();
-            for p in &query.find.projections {
-                let (Projection::Expression { expr, .. }, Some(name)) = (p, p.column_name()) else { continue };
-                let value = self.group_value(expr, group)?;
-                row.set(name, value);
+            for (p, name) in query.find.projections.iter().zip(&names) {
+                let (Projection::Expression { expr, .. }, Some(name)) = (p, name) else { continue };
+                let value = self.group_value(expr, &keys, &aggregates, &mut group)?;
+                row.set(name.clone(), value);
             }
             if let Some(having) = &query.having {
                 let holds = value_ops::condition(&having.condition, &mut |leaf| match leaf {
@@ -2823,7 +2969,7 @@ impl<'a> Executor<'a> {
                     Expression::Property { variable, property } if property.is_empty() && row.values.contains_key(variable) => {
                         Ok(row.values.get(variable).cloned())
                     }
-                    other => self.group_value(other, group).map(Some),
+                    other => self.group_value(other, &keys, &aggregates, &mut group).map(Some),
                 })?;
                 if !holds {
                     continue;
@@ -2847,19 +2993,25 @@ impl<'a> Executor<'a> {
 
     /// El valor de `expr` para un grupo: una agregación sobre sus filas, o
     /// una clave del grupo leída en su primera fila (todas la comparten).
-    fn group_value(&self, expr: &Expression, group: &[&LinearPatternBinding]) -> Result<PropertyValue> {
-        let Expression::FunctionCall { name, args } = expr else {
-            return Ok(match group.first() {
-                Some(first) => self.evaluate_linear_pattern_expression(first, expr)?.unwrap_or(PropertyValue::Null),
-                None => PropertyValue::Null,
-            });
-        };
-        if let Some(value) =
-            group_ops::sql_aggregate(name, args, group, &mut |row, e| self.evaluate_linear_pattern_expression(row, e))?
-        {
-            return Ok(value);
+    fn group_value(
+        &self,
+        expr: &Expression,
+        keys: &[Expression],
+        aggregates: &[(&Expression, std::result::Result<group_ops::AggregateSpec<'_>, String>)],
+        group: &mut PatternGroup,
+    ) -> Result<PropertyValue> {
+        if let Some(i) = aggregates.iter().position(|(e, _)| std::ptr::eq(*e, expr)) {
+            return match &aggregates[i].1 {
+                Ok(spec) => group.accumulators[i].value(spec),
+                Err(message) => Err(NopalError::QueryExecutionError(message.clone())),
+            };
         }
-        Ok(match group.first() {
+        if let Some(i) = keys.iter().position(|k| k == expr)
+            && let Some(value) = group.key.get(i)
+        {
+            return Ok(value.clone());
+        }
+        Ok(match &group.first {
             Some(first) => self.evaluate_linear_pattern_expression(first, expr)?.unwrap_or(PropertyValue::Null),
             None => PropertyValue::Null,
         })
@@ -3127,8 +3279,8 @@ impl<'a> Executor<'a> {
                 // F4-C: compute path.start/end/state/result projections
                 for (key, kind, _) in &path_object_projs {
                     let value = match kind.as_str() {
-                        "start" => binding.nodes.first().map(build_path_node_object),
-                        "end" => binding.nodes.last().map(build_path_node_object),
+                        "start" => binding.nodes.first().map(|n| build_path_node_object(n)),
+                        "end" => binding.nodes.last().map(|n| build_path_node_object(n)),
                         "state" => vm_state.as_ref().map(|s| {
                             let entries: Vec<(String, PropertyValue)> =
                                 s.vars.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -3296,10 +3448,11 @@ impl<'a> Executor<'a> {
                 if !self.node_matches_pattern(&node, source_pattern) {
                     continue;
                 }
+                let node = Arc::new(node);
 
                 let mut node_vars = HashMap::new();
                 if let Some(var) = &source_pattern.variable {
-                    node_vars.insert(var.clone(), node.clone());
+                    node_vars.insert(var.clone(), Arc::clone(&node));
                 }
 
                 let binding = LinearPatternBinding {
@@ -3331,6 +3484,23 @@ impl<'a> Executor<'a> {
         query: &Query,
         pattern: &Pattern,
     ) -> Result<Vec<LinearPatternBinding>> {
+        let mut out = Vec::new();
+        self.linear_pattern_into(query, pattern, &mut |binding| {
+            out.push(binding.into_owned());
+            Ok(())
+        })
+        .await?;
+        Ok(out)
+    }
+
+    /// Las ligaduras de un patrón lineal, en el orden de
+    /// [`Self::execute_linear_pattern_bindings`], entregadas a `sink`. Si el
+    /// último salto es fijo, se entregan prestadas mientras se expande, sin
+    /// copiarlas; si no, al final.
+    async fn linear_pattern_into<F>(&self, query: &Query, pattern: &Pattern, sink: &mut F) -> Result<()>
+    where
+        F: FnMut(Cow<'_, LinearPatternBinding>) -> Result<()> + Send,
+    {
         #[allow(clippy::manual_is_multiple_of)]
         if pattern.elements.is_empty() || pattern.elements.len() % 2 == 0 {
             return Err(NopalError::QueryExecutionError(
@@ -3356,7 +3526,7 @@ impl<'a> Executor<'a> {
         } else {
             ExpansionFilters::of(query)
         };
-        let mut node_cache: HashMap<NodeId, Option<Node>> = HashMap::new();
+        let mut node_cache: HashMap<NodeId, Option<Arc<Node>>> = HashMap::new();
         let early = filters.schedule(pattern);
 
         let mut bindings = Vec::new();
@@ -3365,10 +3535,11 @@ impl<'a> Executor<'a> {
             if !self.node_matches_pattern(&node, source_pattern) {
                 continue;
             }
+            let node = Arc::new(node);
 
             let mut node_vars = HashMap::new();
             if let Some(var) = &source_pattern.variable {
-                node_vars.insert(var.clone(), node.clone());
+                node_vars.insert(var.clone(), Arc::clone(&node));
             }
 
             let binding = LinearPatternBinding {
@@ -3409,17 +3580,32 @@ impl<'a> Executor<'a> {
             };
 
             // Dispatch: fixed hop vs. quantified BFS (F1)
+            let last = hop_idx + 2 == pattern.elements.len();
             bindings = match &rel_pattern.quantifier {
+                None if last => {
+                    let early = &early[hop_idx.div_ceil(2)];
+                    let hop = LinearHop { rel: rel_pattern, target: target_pattern, filters: &filters, early };
+                    return self.expand_linear_hop_into(bindings, hop, &mut node_cache, sink).await;
+                }
                 None => {
                     let early = &early[hop_idx.div_ceil(2)];
-                    self.expand_linear_hop(bindings, rel_pattern, target_pattern, &filters, early, &mut node_cache)
-                        .await?
+                    let hop = LinearHop { rel: rel_pattern, target: target_pattern, filters: &filters, early };
+                    let mut next = Vec::new();
+                    self.expand_linear_hop_into(bindings, hop, &mut node_cache, &mut |b: Cow<'_, LinearPatternBinding>| {
+                        next.push(b.into_owned());
+                        Ok(())
+                    })
+                    .await?;
+                    next
                 }
                 Some(q) => self.expand_quantified_hop(bindings, rel_pattern, q, target_pattern).await?,
             };
         }
 
-        Ok(bindings)
+        for binding in bindings {
+            sink(Cow::Owned(binding))?;
+        }
+        Ok(())
     }
 
     /// Si `binding` cumple todos los predicados de expansión de una variable,
@@ -3449,20 +3635,24 @@ impl<'a> Executor<'a> {
     /// las variables nuevas) y deshaciendo después: solo se clona el que pasa
     /// los predicados del destino, de la arista y las conjunciones que este
     /// salto termina de ligar (`early`).
-    async fn expand_linear_hop(
+    ///
+    /// Cada camino que pasa se entrega a `sink` prestado, extendido en el
+    /// sitio: quien lo guarda lo copia.
+    async fn expand_linear_hop_into<F>(
         &self,
         bindings: Vec<LinearPatternBinding>,
-        rel: &RelationshipPattern,
-        target: &NodePattern,
-        filters: &ExpansionFilters,
-        early: &[&Expression],
-        node_cache: &mut HashMap<NodeId, Option<Node>>,
-    ) -> Result<Vec<LinearPatternBinding>> {
-        let mut next_bindings = Vec::new();
+        hop: LinearHop<'_>,
+        node_cache: &mut HashMap<NodeId, Option<Arc<Node>>>,
+        sink: &mut F,
+    ) -> Result<()>
+    where
+        F: FnMut(Cow<'_, LinearPatternBinding>) -> Result<()> + Send,
+    {
+        let LinearHop { rel, target, filters, early } = hop;
         let target_filters = target.variable.as_deref().map(|v| filters.of_var(v)).unwrap_or(&[]);
         let edge_filters = rel.variable.as_deref().map(|v| filters.of_var(v)).unwrap_or(&[]);
         let target_ids = target.variable.as_deref().and_then(|v| filters.ids_of(v));
-        let mut adjacency: HashMap<NodeId, std::sync::Arc<Vec<Edge>>> = HashMap::new();
+        let mut adjacency: HashMap<NodeId, Arc<Vec<Arc<Edge>>>> = HashMap::new();
 
         for mut binding in bindings {
             let current = binding
@@ -3482,7 +3672,7 @@ impl<'a> Executor<'a> {
                         rel.matches_type(&edge.edge_type)
                             && rel.properties.iter().all(|(k, v)| edge.properties.get(k).is_some_and(|x| x.same_value(v)))
                     });
-                    let edges = std::sync::Arc::new(edges);
+                    let edges = Arc::new(edges.into_iter().map(Arc::new).collect::<Vec<_>>());
                     adjacency.insert(current, edges.clone());
                     edges
                 }
@@ -3502,7 +3692,7 @@ impl<'a> Executor<'a> {
                 }
                 // Un nodo alcanzado desde varias semillas o caminos se lee una vez.
                 if let std::collections::hash_map::Entry::Vacant(slot) = node_cache.entry(next_node_id) {
-                    slot.insert(self.graph.get_node(next_node_id).await.ok());
+                    slot.insert(self.graph.get_node(next_node_id).await.ok().map(Arc::new));
                 }
                 let Some(next_node) = node_cache.get(&next_node_id).and_then(Option::as_ref) else {
                     continue;
@@ -3530,21 +3720,19 @@ impl<'a> Executor<'a> {
                     },
                     None => None,
                 };
-                binding.edges.push(edge.clone());
-                binding.nodes.push(next_node.clone());
+                binding.edges.push(Arc::clone(edge));
+                binding.nodes.push(Arc::clone(next_node));
                 if let Some(v) = new_edge_var {
-                    binding.edge_vars.insert(v.clone(), edge.clone());
+                    binding.edge_vars.insert(v.clone(), Arc::clone(edge));
                 }
                 if let Some(v) = new_node_var {
-                    binding.node_vars.insert(v.clone(), next_node.clone());
+                    binding.node_vars.insert(v.clone(), Arc::clone(next_node));
                 }
 
                 let passes = self.binding_passes(&binding, target_filters)
                     .and_then(|ok| Ok(ok && self.binding_passes(&binding, edge_filters)?))
                     .map(|ok| ok && self.early_passes(&binding, early));
-                if matches!(passes, Ok(true)) {
-                    next_bindings.push(binding.clone());
-                }
+                let sunk = if matches!(passes, Ok(true)) { sink(Cow::Borrowed(&binding)) } else { Ok(()) };
 
                 if let Some(v) = new_edge_var {
                     binding.edge_vars.remove(v);
@@ -3555,10 +3743,11 @@ impl<'a> Executor<'a> {
                 binding.edges.pop();
                 binding.nodes.pop();
                 passes?;
+                sunk?;
             }
         }
 
-        Ok(next_bindings)
+        Ok(())
     }
 
     /// BFS acotado para relaciones cuantificadas (F1).
@@ -3664,9 +3853,10 @@ impl<'a> Executor<'a> {
                     }
 
                     let next_node = match self.graph.get_node(next_node_id).await {
-                        Ok(node) => node,
+                        Ok(node) => Arc::new(node),
                         Err(_) => continue,
                     };
+                    let edge = Arc::new(edge);
 
                     let next_depth = state.depth + 1;
                     self.update_path_profile(|metrics| {
@@ -3676,8 +3866,8 @@ impl<'a> Executor<'a> {
                     // Emitir resultado si profundidad en rango y terminal coincide
                     if next_depth >= min_depth && self.node_matches_pattern(&next_node, target) {
                         let mut next_binding = state.binding.clone();
-                        next_binding.edges.push(edge.clone());
-                        next_binding.nodes.push(next_node.clone());
+                        next_binding.edges.push(Arc::clone(&edge));
+                        next_binding.nodes.push(Arc::clone(&next_node));
                         let bound = match &target.variable {
                             Some(var) => next_binding.bind_node_var(var, &next_node),
                             None => true,
@@ -3693,8 +3883,8 @@ impl<'a> Executor<'a> {
                         next_visited.insert(next_node_id);
 
                         let mut next_binding = state.binding.clone();
-                        next_binding.edges.push(edge.clone());
-                        next_binding.nodes.push(next_node.clone());
+                        next_binding.edges.push(Arc::clone(&edge));
+                        next_binding.nodes.push(Arc::clone(&next_node));
 
                         frontier.push_back(FrontierState {
                             binding: next_binding,
@@ -4143,9 +4333,9 @@ impl<'a> Executor<'a> {
 
         for hop_idx in 0..binding.edges.len() {
             let ctx = PathVmHopContext {
-                source: binding.nodes.get(hop_idx),
-                target: binding.nodes.get(hop_idx + 1),
-                edge: binding.edges.get(hop_idx),
+                source: binding.nodes.get(hop_idx).map(|n| &**n),
+                target: binding.nodes.get(hop_idx + 1).map(|n| &**n),
+                edge: binding.edges.get(hop_idx).map(|e| &**e),
                 path_depth: binding.edges.len(),
                 binding: None,
             };
@@ -4493,10 +4683,10 @@ impl<'a> Executor<'a> {
                 {
                     match property.as_str() {
                         "start" => {
-                            return Ok(binding.nodes.first().map(build_path_node_object));
+                            return Ok(binding.nodes.first().map(|n| build_path_node_object(n)));
                         }
                         "end" => {
-                            return Ok(binding.nodes.last().map(build_path_node_object));
+                            return Ok(binding.nodes.last().map(|n| build_path_node_object(n)));
                         }
                         "state" => {
                             return Ok(vm_state.map(|s| {
