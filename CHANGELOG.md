@@ -92,7 +92,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `m`, en vez de pasar al ciclo anidado;
   - un `m` sin variable recibe una que no sale en las filas ni en `find *`;
   - las filas se arman extendiendo la de la izquierda en el sitio, sin
-    copiar sus mapas, y una agregación las recibe una a una (#549).
+    copiar sus mapas, y una agregación las recibe una a una (#549);
+  - guarda los caminos `(a)-[e]-(m)` y los `(m)-[f]-(b)` de cada `m`, así
+    que la memoria crece con las aristas que lee, también al agregar: con
+    60 000 nodos, unos 15 % más que expandir, en menos de la mitad del
+    tiempo.
 
   No se reescriben las cadenas con un cuantificador, con tres saltos o más,
   con una variable repetida, con `path(a, b)`, funciones de camino,
