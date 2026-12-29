@@ -54,6 +54,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - las aristas de un nodo se leen una vez por salto, ya filtradas por tipo
     y propiedades en línea, aunque lleguen a él varios caminos.
 
+- **Un patrón de varios saltos que agrega ya no guarda sus caminos
+  (#549).** Con el último salto fijo y sin `path(a, b)`, cada camino que
+  pasa el `where` se suma a su grupo mientras se expande: el grupo lleva un
+  valor en curso por agregación (cuenta, suma, mínimo, máximo; los valores
+  distintos en `count(distinct x)`), no sus filas, así que la memoria crece
+  con los grupos y no con los caminos. Con el último salto cuantificado,
+  con `path(a, b)` o con varios patrones, los caminos se siguen guardando y
+  pasan por los mismos acumuladores. Las filas, su orden y los errores no
+  cambian. Además:
+  - los caminos comparten sus nodos y aristas (y con la lectura de cada
+    salto) en vez de copiarlos con sus propiedades: copiar un camino copia
+    punteros;
+  - la clave de cada fila se escribe en un búfer reutilizado, y los nombres
+    de las columnas se calculan una vez y no por grupo;
+  - las agregaciones de los demás caminos (un salto, nodos) usan los mismos
+    acumuladores.
+
   Las filas y su orden no cambian. `explain` lista las conjunciones
   adelantadas en *Expansion filters* (`at c: c.seq = (b.seq + 1)`), y
   `bindings_examined` de `profile` cuenta los caminos que llegan al `where`
@@ -68,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NQL_SEMANTICS.md` y `SEMANTICA_NQL.md` (contrato 5b): qué conjunciones
   se adelantan al expandir, con la regla de error, y qué cuenta
   `bindings_examined` (#547).
+- `NQL_SEMANTICS.md` y `SEMANTICA_NQL.md`: la agregación de un patrón de
+  varios saltos no guarda los caminos, y cuándo falla una agregación que
+  solo lee el `having` (#549).
 
 ### Testing
 - `cypher_distinct_relationships_test`: la traducción de cada forma
@@ -86,6 +106,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   caminos sin `where` se comparan con una enumeración desde la lista de
   aristas. También dentro de un universo, con variables de arista,
   variables repetidas, `count(*)`, `profile` y `explain`.
+- `nql_pattern_aggregation_stream_test` (#549): las agregaciones de
+  cuatro cadenas de dos saltos (`count`, `count(x)`, `sum`, `avg`, `min`,
+  `max`, `count(distinct x)`), en 30 grafos sembrados, contra los grupos
+  calculados en Rust a partir de los caminos y en el orden del motor (de él
+  dependen el orden de los grupos y cuál de `2` y `2.0` dan `min`/`max`);
+  una clave de dos columnas; las filas fila por fila contra la misma
+  consulta con el último salto cuantificado `{1,1}`, que guarda los
+  caminos; una agregación del `having` que el `and` no alcanza, una
+  función en el `having` que se evalúa en el primer camino, errores del
+  `where`, cero caminos y `profile`.
+- `nql_two_hops`: consulta `fan`, que agrega todos los caminos de dos
+  saltos.
 
 ## [0.11.20] - 2026-12-27
 

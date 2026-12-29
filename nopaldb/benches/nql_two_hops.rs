@@ -14,6 +14,8 @@
 //! - `pairs`: pares de lectores del mismo número y cuántos comparten;
 //! - `consecutive`: números consecutivos con lectores en común, como cadena
 //!   y como dos patrones;
+//! - `fan`: por número, cuántos caminos de dos saltos salen de él (agrega
+//!   todos los caminos, sin `where`);
 //! - `size`: lectores por número (un salto, control);
 //! - `editor`: números por editor (un salto, control);
 //! - `editor_run`: el mismo editor en dos números consecutivos.
@@ -46,7 +48,7 @@ fn env(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-const QUERIES: [(&str, &str); 7] = [
+const QUERIES: [(&str, &str); 8] = [
     ("degree", "find r.code, count(i) from (r:Reader)-[:READS]->(i:Issue)"),
     (
         "pairs",
@@ -60,6 +62,7 @@ const QUERIES: [(&str, &str); 7] = [
         "consecutive (2 patterns)",
         "find i.num, j.num, count(r) from (i:Issue)<-[:READS]-(r:Reader), (r)-[:READS]->(j:Issue) where j.num = i.num + 1",
     ),
+    ("fan", "find i.num, count(*) from (i:Issue)<-[:READS]-(r:Reader)-[:READS]->(j:Issue)"),
     ("size", "find i.num, count(r) from (r:Reader)-[:READS]->(i:Issue)"),
     ("editor", "find r.code, count(i) from (r:Reader)-[:EDITS]->(i:Issue)"),
     (
