@@ -747,25 +747,8 @@ async fn precompute_algorithms(
     scope: Option<&QueryScope>,
 ) -> Result<AlgoResults> {
     let mut results = AlgoResults::default();
-
-    // Collect every algorithm function name referenced anywhere in the
-    // query: projections, WHERE, HAVING. Bug #67: previously we only
-    // inspected projections, so `where degree(e) > 3` had no pre-computed
-    // cache and post-filtering returned 0 rows.
-    let mut needed: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for projection in &query.find.projections {
-        if let Projection::Expression { expr, .. } = projection {
-            collect_algorithm_names(expr, &mut needed);
-        }
-    }
-    if let Some(filter) = &query.filter {
-        collect_algorithm_names(&filter.condition, &mut needed);
-    }
-    if let Some(having) = &query.having {
-        collect_algorithm_names(&having.condition, &mut needed);
-    }
-
-    if needed.is_empty() && !has_aggregations(&query.find.projections) {
+    let needed = algorithm_names(query);
+    if needed.is_empty() {
         return Ok(results);
     }
 
@@ -847,6 +830,40 @@ async fn precompute_algorithms(
         }
     }
     Ok(results)
+}
+
+/// Every algorithm function name referenced anywhere in the query:
+/// projections, WHERE, HAVING. Bug #67: previously only the projections were
+/// inspected, so `where degree(e) > 3` had no pre-computed cache and
+/// post-filtering returned 0 rows.
+#[cfg(feature = "algorithms")]
+fn algorithm_names(query: &Query) -> std::collections::HashSet<String> {
+    let mut needed = std::collections::HashSet::new();
+    for projection in &query.find.projections {
+        if let Projection::Expression { expr, .. } = projection {
+            collect_algorithm_names(expr, &mut needed);
+        }
+    }
+    if let Some(filter) = &query.filter {
+        collect_algorithm_names(&filter.condition, &mut needed);
+    }
+    if let Some(having) = &query.having {
+        collect_algorithm_names(&having.condition, &mut needed);
+    }
+    needed
+}
+
+/// Whether [`precompute_for_query`] has anything to compute for `query`.
+/// Without an algorithm it reads no node, so a caller need not read the
+/// graph to pass it its nodes (#553).
+#[cfg(feature = "algorithms")]
+pub fn query_names_algorithms(query: &Query) -> bool {
+    !algorithm_names(query).is_empty()
+}
+
+#[cfg(not(feature = "algorithms"))]
+pub fn query_names_algorithms(_query: &Query) -> bool {
+    false
 }
 
 #[cfg(feature = "algorithms")]

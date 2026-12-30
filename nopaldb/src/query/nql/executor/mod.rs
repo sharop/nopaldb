@@ -38,7 +38,7 @@ pub use write::{WriteExecutor, MatchedElement};
 
 use aggregations::{has_aggregations, execute_aggregations,
     has_real_aggregations,
-    precompute_for_query, lookup_algo_value};
+    precompute_for_query, query_names_algorithms, lookup_algo_value};
 
 /// The value of a per-node algorithm for a node, in a condition. A node
 /// without a value (outside the scope of `leiden(n, labels = …)`, without
@@ -2152,9 +2152,13 @@ impl<'a> Executor<'a> {
             let edge_var = rel_pattern.variable.as_deref();
             // Bug 3 fix: pre-compute algorithm cache so HAVING/projections
             // referencing degree(), pagerank(), etc. resolve correctly.
-            let agg_algo_cache = {
+            // Sin algoritmos no hay nada que pre-calcular: leer el grafo
+            // entero aquí costaba con el grafo, no con la consulta (#553).
+            let agg_algo_cache = if query_names_algorithms(&query) {
                 let all_nodes = self.graph.get_all_nodes().await?;
                 precompute_for_query(self.graph, &all_nodes, &query, self.scope.as_deref()).await?
+            } else {
+                aggregations::AlgoResults::default()
             };
             // Los predicados con algoritmos del WHERE no corren en el stream;
             // sin aplicarlos aquí la agregación contaba también los matches
