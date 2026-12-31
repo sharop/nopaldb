@@ -1088,6 +1088,27 @@ pub(crate) enum FastPathDecision {
     Scan { reason: &'static str },
 }
 
+/// Los candidatos del nodo origen de un patrón según un índice de igualdad
+/// (#555): el índice, la propiedad, los ids en orden y si la igualdad venía
+/// del WHERE o del patrón en línea.
+struct IndexSeed {
+    index: String,
+    property: String,
+    ids: Vec<NodeId>,
+    from_where: bool,
+}
+
+/// Lo que da buscar la semilla de un patrón en un índice (#555).
+enum SeedLookup {
+    Seed(IndexSeed),
+    /// Ninguna igualdad del origen tiene índice de igualdad.
+    NoIndex,
+    /// El índice no dio candidatos: el patrón recorre la etiqueta.
+    Empty(String),
+    /// El índice falló: el patrón recorre la etiqueta.
+    Failed,
+}
+
 /// Condición del WHERE que puede sembrar candidatos (ver
 /// [`Executor::extract_seed_condition`]).
 enum SeedCondition {
@@ -1799,6 +1820,103 @@ impl<'a> Executor<'a> {
         )
     }
 
+    /// Las igualdades que pueden sembrar el nodo origen desde un índice
+    /// (#555), en orden de preferencia: las del WHERE y después las del
+    /// patrón en línea, por clave. Cada una es `(propiedad guardada,
+    /// valores, viene del WHERE)`.
+    ///
+    /// Las del WHERE salen de `ExpansionFilters::of_var`: son las
+    /// conjunciones que cada camino ya aplica al nodo origen en cuanto lo
+    /// lee, antes que cualquier otra parte del WHERE. Sembrar con una de
+    /// ellas deja fuera exactamente los nodos que ese filtro descartaría,
+    /// así que no cambia filas, orden ni errores. Con la VM de caminos esos
+    /// filtros no se aplican (el WHERE usa otro evaluador) y no se siembra
+    /// desde el WHERE. El patrón en línea siempre se comprueba al leer.
+    ///
+    /// Solo valores escalares: el índice y `=` coinciden en ellos (#540).
+    /// Una lista u objeto, o una clave del sistema (`id`, `label`), se queda
+    /// con el scan.
+    fn index_seed_conditions(&self, query: &Query, source: &NodePattern) -> Vec<(String, Vec<PropertyValue>, bool)> {
+        use crate::query::nql::reserved::{NODE_RESERVED, is_stored_ref, stored_key};
+        let scalar = |v: &PropertyValue| {
+            matches!(
+                v,
+                PropertyValue::Null | PropertyValue::Bool(_) | PropertyValue::Int(_) | PropertyValue::Float(_) | PropertyValue::String(_)
+            )
+        };
+        let mut out = Vec::new();
+        if let Some(var) = source.variable.as_deref()
+            && !self.query_uses_quoted_path_vm(query)
+        {
+            let filters = ExpansionFilters::of(query);
+            for part in filters.of_var(var) {
+                let Some(cond) = self.extract_seed_condition(part) else { continue };
+                let property = cond.property();
+                if cond.variable() != var || (!is_stored_ref(property) && NODE_RESERVED.contains(&property)) {
+                    continue;
+                }
+                let property = stored_key(property).to_string();
+                let values = match cond {
+                    SeedCondition::Eq { value, .. } => vec![value],
+                    SeedCondition::In { values, .. } => values,
+                };
+                if values.iter().all(scalar) {
+                    out.push((property, values, true));
+                }
+            }
+        }
+        let mut inline: Vec<_> = source.properties.iter().collect();
+        inline.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        for (key, value) in inline {
+            if !NODE_RESERVED.contains(&key.as_str()) && scalar(value) {
+                out.push((key.clone(), vec![value.clone()], false));
+            }
+        }
+        out
+    }
+
+    /// La semilla del nodo origen desde un índice de igualdad: la primera de
+    /// [`Self::index_seed_conditions`] cuya propiedad tiene índice hash o
+    /// btree en la etiqueta del origen.
+    ///
+    /// Si ese índice no da ningún candidato, o falla, no hay semilla y el
+    /// patrón recorre la etiqueta, como la consulta de un nodo con índice
+    /// (`Attempt`): el scan confirma el cero en vez de creerle al índice.
+    async fn index_seed_lookup(&self, query: &Query, source: &NodePattern) -> SeedLookup {
+        let Some(label) = source.label.as_deref() else { return SeedLookup::NoIndex };
+        for (property, values, from_where) in self.index_seed_conditions(query, source) {
+            match self.graph.equality_seed_ids(label, &property, &values).await {
+                Ok(None) => continue,
+                Ok(Some((index, ids))) if ids.is_empty() => return SeedLookup::Empty(index),
+                Ok(Some((index, ids))) => return SeedLookup::Seed(IndexSeed { index, property, ids, from_where }),
+                Err(e) => {
+                    log::warn!("❌ Index seed lookup failed: {e}, falling back to scan");
+                    return SeedLookup::Failed;
+                }
+            }
+        }
+        SeedLookup::NoIndex
+    }
+
+    /// [`Self::index_seed_lookup`] si da una semilla.
+    async fn index_seed(&self, query: &Query, source: &NodePattern) -> Option<IndexSeed> {
+        match self.index_seed_lookup(query, source).await {
+            SeedLookup::Seed(seed) => Some(seed),
+            _ => None,
+        }
+    }
+
+    /// Los nodos de una semilla por índice, en lotes y en orden de id, con
+    /// la etiqueta y la regla de nodos de clase del patrón.
+    fn index_seed_stream(&self, seed: IndexSeed, source: &NodePattern) -> Box<dyn operators::NodeStream + 'a> {
+        log::info!("🚀 Pattern pipeline seeded by index {}: {} candidates", seed.index, seed.ids.len());
+        let stream = Box::new(operators::IdsNodesStream::new(Arc::new(self.graph.clone()), seed.ids, 512));
+        let (rule, pattern) = (self.class_rule(), source.clone());
+        Box::new(operators::FilterNodesStream::new(stream, move |n| {
+            Ok(pattern.label.as_deref().is_none_or(|l| l == n.label) && rule.admits_pattern(&pattern, n))
+        }))
+    }
+
     /// Fuente del pipeline de patrones: si el WHERE fija el id del nodo
     /// origen, arranca de esos nodos (lectura puntual + filtro de etiqueta)
     /// en vez de recorrer la etiqueta entera. Es la consulta canónica de un
@@ -1856,6 +1974,9 @@ impl<'a> Executor<'a> {
                 .collect();
             log::info!("🚀 Pattern pipeline seeded by id: {} nodes", nodes.len());
             return Ok(Box::new(operators::VecNodesStream::new(nodes)));
+        }
+        if let Some(seed) = self.index_seed(query, source_pattern).await {
+            return Ok(self.index_seed_stream(seed, source_pattern));
         }
         let stream = operators::scan_nodes_stream(self.graph, source_pattern.label.as_deref()).await?;
         if source_pattern.label.is_none() {
@@ -3654,8 +3775,13 @@ impl<'a> Executor<'a> {
             let mut bindings = Vec::new();
             // El patrón de la variable buscada se siembra con la búsqueda
             // (#384, varios patrones); los demás leen su etiqueta.
+            // Con un índice de igualdad sobre su etiqueta, el patrón arranca
+            // de los nodos que da (#555), en el orden del scan. La siembra
+            // por id no entra aquí: sigue el orden del `in`.
             let mut source_stream = if searches_from(query, source_pattern.variable.as_deref()) {
                 self.seeded_source_stream(query, source_pattern).await?
+            } else if let Some(seed) = self.index_seed(query, source_pattern).await {
+                self.index_seed_stream(seed, source_pattern)
             } else {
                 operators::scan_nodes_stream(self.graph, source_pattern.label.as_deref()).await?
             };
@@ -7407,6 +7533,7 @@ impl<'a> Executor<'a> {
                 }
             }
             FastPathDecision::Scan { reason } => {
+                let mut index_seeds: Vec<(usize, String)> = Vec::new();
                 let strategy = if query.from.patterns.len() > 1 || query.from.patterns.iter().any(|p| {
                     p.elements.iter().any(|e| matches!(e, PatternElement::Relationship(_)))
                 }) {
@@ -7421,10 +7548,21 @@ impl<'a> Executor<'a> {
                         })
                         .is_some();
                     let hops = query.from.patterns.first().map(|p| p.elements.len() / 2).unwrap_or(1);
+                    // Las semillas por índice (#555), una línea por patrón;
+                    // solo si alguno tiene una igualdad que podría usarlo,
+                    // para no cambiar el texto de las demás consultas.
+                    index_seeds = if where_vector_search(query).is_none() {
+                        self.explain_index_seeds(query).await?
+                    } else {
+                        Vec::new()
+                    };
+                    let single_seeded = query.from.patterns.len() == 1
+                        && index_seeds.first().is_some_and(|(_, line)| line.starts_with("INDEX SEEK"));
                     let seed = match where_vector_search(query) {
                         Some("similar_to") if query.from.patterns.len() == 1 => Some("SIMILAR_TO"),
                         Some(_) if query.from.patterns.len() == 1 => Some("HYBRID"),
                         _ if seeded && query.from.patterns.len() == 1 => Some("ID LOOKUP"),
+                        _ if single_seeded => Some("INDEX SEEK"),
                         _ => None,
                     };
                     // One hop keeps the 0.6.9 wording (integrators parse it);
@@ -7453,6 +7591,13 @@ impl<'a> Executor<'a> {
                     .to_string()
                 };
                 out.push_str(&format!("Strategy: {strategy}\n  Reason: {reason}\n"));
+                for (pattern, line) in &index_seeds {
+                    if query.from.patterns.len() == 1 {
+                        out.push_str(&format!("  Seed: {line}\n"));
+                    } else {
+                        out.push_str(&format!("  Pattern {pattern} seed: {line}\n"));
+                    }
+                }
                 // Una unión `-[:A|B]->` se dice aparte; sin unión el texto
                 // no cambia (hay integradores que lo leen).
                 let unions: Vec<String> = query
@@ -7472,6 +7617,52 @@ impl<'a> Executor<'a> {
                     ));
                 }
             }
+        }
+        Ok(out)
+    }
+
+    /// Lo que EXPLAIN dice de la semilla por índice de cada patrón (#555):
+    /// `(número de patrón, texto)`, solo de los patrones cuyo origen tiene
+    /// una igualdad que podría sembrarlo. Usa la misma decisión que la
+    /// ejecución ([`Self::index_seed`]); no lee nodos.
+    async fn explain_index_seeds(&self, query: &Query) -> Result<Vec<(usize, String)>> {
+        let mut out = Vec::new();
+        for (i, pattern) in query.from.patterns.iter().enumerate() {
+            let Some(PatternElement::Node(source)) = pattern.elements.first() else { continue };
+            let Some(label) = source.label.as_deref() else { continue };
+            let conditions = self.index_seed_conditions(query, source);
+            if conditions.is_empty() {
+                continue;
+            }
+            // Un patrón con relaciones cuyo origen tiene un id en el WHERE
+            // arranca por lectura puntual, antes que por índice.
+            if pattern.elements.len() > 1 && self.pattern_seed_ids(query, source).is_some() {
+                continue;
+            }
+            let line = match self.index_seed_lookup(query, source).await {
+                SeedLookup::Seed(seed) => format!(
+                    "INDEX SEEK ({}) on {label}.{} from {}, candidates: {}, in id order",
+                    seed.index,
+                    seed.property,
+                    if seed.from_where { "the WHERE" } else { "the inline properties" },
+                    seed.ids.len()
+                ),
+                SeedLookup::Empty(index) => {
+                    format!("LABEL SCAN; the index {index} gives no candidates, and the scan confirms it")
+                }
+                SeedLookup::Failed => "LABEL SCAN; the index lookup failed".to_string(),
+                SeedLookup::NoIndex => {
+                    let mut keys: Vec<String> = Vec::new();
+                    for (p, _, _) in &conditions {
+                        let key = format!("{label}.{p}");
+                        if !keys.contains(&key) {
+                            keys.push(key);
+                        }
+                    }
+                    format!("LABEL SCAN; no equality index (hash or btree) on {}", keys.join(", "))
+                }
+            };
+            out.push((i + 1, line));
         }
         Ok(out)
     }

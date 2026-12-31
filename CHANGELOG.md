@@ -116,6 +116,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   como los demás caminos. Las filas no cambian; un registro de nodo
   ilegible que la consulta no alcanza ya no la hace fallar.
 
+- **Un patrón con relaciones arranca del índice de igualdad de su primer
+  nodo (#555).** Con un índice hash o btree en `Label.prop`, una consulta
+  como `find b.clave from (a:Lector)-[:SIGUE]->(b) where a.clave = 77`
+  recorría toda la etiqueta y filtraba después; solo la consulta de un nodo
+  usaba el índice. Ahora el patrón parte de los nodos que da el índice, con
+  `a.prop = literal` o `a.prop in [...]` (sola o dentro del `and` raíz del
+  `where`) o con el mapa en línea `(a:Lector {clave: 77})`. Vale para un
+  salto, varios saltos y cada patrón de un `from` con varios. Con 100 000
+  lectores y cinco aristas cada uno, un salto pasa de unos 79 ms a 0,016
+  (lo mismo que desde un id), y dos saltos desde dos claves de 94 ms a
+  0,06. Las filas, su orden y los errores no cambian:
+  - los candidatos se leen en orden de id, que es el del scan de la
+    etiqueta, y un valor repetido en el `in` da cada nodo una vez;
+  - cada candidato vuelve a pasar la etiqueta, la regla de nodos de clase,
+    el universo, el mapa en línea y el `where` entero;
+  - `3` y `3.0` siguen siendo iguales;
+  - no aplica con `similar_to`/`hybrid`, con el id del nodo en el `where`,
+    con `or`, `not in` o rangos, con valores que no son escalares, con
+    `id` o `label`, con `at timestamp`, ni (para el `where`) con la VM de
+    caminos;
+  - un valor que comparte la mitad de la etiqueta no va más lento que el
+    scan: los candidatos se leen en lotes de 512;
+  - si el índice no da candidatos o falla, el patrón recorre la etiqueta,
+    como la consulta de un nodo con índice: el scan confirma el cero.
+
+  **Cambio visible en `explain`:** un patrón con relaciones que arranca del
+  índice dice `Strategy: PATTERN PIPELINE (seed: INDEX SEEK)` (o `(seed:
+  INDEX SEEK, hops: 2)`) en vez de `PATTERN PIPELINE`, y lleva una línea
+  `Seed:` con el índice y los candidatos. Una igualdad sobre el origen sin
+  índice, o cuyo índice no da candidatos, agrega `Seed: LABEL SCAN; …` con
+  el motivo; con varios patrones, una línea `Pattern N seed:` por patrón.
+  Las consultas sin igualdad sobre el origen conservan su texto.
+
 ### Documentation
 - `docs/CYPHER.md` y `docs/es/CYPHER.md`: las relaciones distintas de un `MATCH`, y una
   diferencia que el traductor no cierra: un salto de longitud variable
@@ -182,6 +215,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `degree` en la proyección, el pre-cálculo sigue corriendo.
 - `nql_two_hops`: consulta `degree_from_one` (un salto desde un solo
   lector).
+- `nql_index_seed_test` (#555): 42 consultas (un salto en cada dirección,
+  unión de tipos, dos saltos, cuantificador, agregación, `distinct` con
+  `limit`, `order by` con `offset`, varios patrones, en línea, `is_class`,
+  partes que fallan) en 30 grafos sembrados con ids al azar, aristas
+  paralelas y lazos, nodos de clase, otra etiqueta con los mismos valores,
+  `1` y `1.0`, `'1'`, nulo, ausente y `-0.0`: las mismas filas en el
+  mismo orden con índice hash, con btree y sin índice, y `explain` dice
+  cuáles arrancan del índice. También los bordes numéricos (2⁵³,
+  `i64::MAX`), el índice al día tras `update`, sobrescritura con otra
+  etiqueta, borrado, rollback y carga masiva, una base en disco reabierta,
+  un valor sin candidatos, el universo de la sentencia, `at timestamp`, la
+  VM de caminos y el texto de `explain`.
+- `nql_explain_honesty_test`: un patrón con relaciones y un índice en el
+  origen ahora dice `INDEX SEEK` como semilla del pipeline, con las filas
+  del scan.
+- bench `nql_index_seed`: las consultas del issue con y sin índice, sobre
+  el mismo grafo, de 2 000 a 100 000 nodos.
 
 ## [0.11.20] - 2026-12-27
 

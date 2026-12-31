@@ -52,6 +52,38 @@ impl NodeStream for VecNodesStream {
     }
 }
 
+/// The nodes of a list of ids, read in bounded batches and in that order.
+/// An id with no node is skipped. The pattern pipeline starts from it when
+/// an equality index gives the candidates of the source (#555): reading in
+/// batches keeps memory bounded when a value is shared by many nodes.
+pub struct IdsNodesStream {
+    graph: Arc<Graph>,
+    ids: std::vec::IntoIter<crate::types::NodeId>,
+    batch_size: usize,
+    buffer: VecDeque<Node>,
+}
+
+impl IdsNodesStream {
+    pub fn new(graph: Arc<Graph>, ids: Vec<crate::types::NodeId>, batch_size: usize) -> Self {
+        Self { graph, ids: ids.into_iter(), batch_size: batch_size.max(1), buffer: VecDeque::new() }
+    }
+}
+
+impl NodeStream for IdsNodesStream {
+    fn next<'a>(&'a mut self) -> BoxFuture<'a, Result<Option<Node>>> {
+        Box::pin(async move {
+            while self.buffer.is_empty() {
+                let batch: Vec<_> = self.ids.by_ref().take(self.batch_size).collect();
+                if batch.is_empty() {
+                    return Ok(None);
+                }
+                self.buffer.extend(self.graph.get_nodes(&batch).await?.into_iter().flatten());
+            }
+            Ok(self.buffer.pop_front())
+        })
+    }
+}
+
 /// Scanner that produces nodes lazily from storage in bounded batches.
 pub struct ScanNodesStream {
     graph: Arc<Graph>,
