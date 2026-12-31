@@ -106,6 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `profile` cuenta las filas de la unión que llegan al `where` final, igual
   que al expandir.
 
+- **Una agregación de un salto ya no lee todos los nodos del grafo
+  (#553).** Un patrón de un salto con `count`, `sum`, `group by`… leía y
+  decodificaba todos los nodos para pre-calcular algoritmos, aunque la
+  consulta no nombrara ninguno, y luego los descartaba: el costo crecía con
+  el grafo y no con lo que la consulta toca. Con 80 000 nodos, contar los
+  números de un solo lector pasa de unos 48 ms a unos 15. Ahora los lee
+  solo si la proyección, el `where` o el `having` nombran un algoritmo,
+  como los demás caminos. Las filas no cambian; un registro de nodo
+  ilegible que la consulta no alcanza ya no la hace fallar.
+
 ### Documentation
 - `docs/CYPHER.md` y `docs/es/CYPHER.md`: las relaciones distintas de un `MATCH`, y una
   diferencia que el traductor no cierra: un salto de longitud variable
@@ -165,6 +175,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   con qué partes del `where`.
 - `nql_two_hops`: consultas `consecutive_from_one` (un solo origen) y
   `fan_all_equal` (una igualdad que cumplen todos los caminos).
+- `nql_one_hop_aggregation_reads_test` (#553): siete agregaciones de un
+  salto sin algoritmos (agrupadas, con `where`, `having`, un solo origen,
+  hacia atrás y con variable de arista) dan las mismas filas después de
+  escribir un registro de nodo ilegible fuera de sus etiquetas; con
+  `degree` en la proyección, el pre-cálculo sigue corriendo.
+- `nql_two_hops`: consulta `degree_from_one` (un salto desde un solo
+  lector).
 
 ## [0.11.20] - 2026-12-27
 

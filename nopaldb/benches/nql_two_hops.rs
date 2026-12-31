@@ -21,7 +21,9 @@
 //! - `editor_run`: el mismo editor en dos números consecutivos;
 //! - `consecutive_from_one`: `consecutive` desde un solo número;
 //! - `fan_all_equal`: `fan` con una igualdad entre los extremos que todos
-//!   los caminos cumplen.
+//!   los caminos cumplen;
+//! - `degree_from_one`: `degree` desde un solo lector, cuyo costo no debe
+//!   crecer con el grafo (#553).
 //!
 //! Después, un barrido por grado: grupos de 4 lectores que reaparecen cada
 //! `G` números y nunca en dos consecutivos, así que `consecutive` da cero
@@ -51,7 +53,7 @@ fn env(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-const QUERIES: [(&str, &str); 10] = [
+const QUERIES: [(&str, &str); 11] = [
     ("degree", "find r.code, count(i) from (r:Reader)-[:READS]->(i:Issue)"),
     (
         "pairs",
@@ -80,6 +82,7 @@ const QUERIES: [(&str, &str); 10] = [
         "fan_all_equal",
         "find i.num, count(*) from (i:Issue)<-[:READS]-(r:Reader)-[:READS]->(j:Issue) where j.num * 0 = i.num * 0",
     ),
+    ("degree_from_one", "find r.code, count(i) from (r:Reader {code: 'r00010'})-[:READS]->(i:Issue)"),
 ];
 
 async fn magazine(readers: usize, issues: usize) -> nopaldb::Result<Graph> {
