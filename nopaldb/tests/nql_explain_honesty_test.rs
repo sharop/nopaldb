@@ -108,17 +108,31 @@ async fn unlabeled_query_explains_as_full_scan_instead_of_error() -> Result<()> 
 #[tokio::test]
 async fn relationship_pattern_reports_pipeline() -> Result<()> {
     // Divergencia #4 resuelta: el fast-path se apaga con relaciones; antes
-    // EXPLAIN solo miraba el nodo ancla y podía afirmar un seek.
+    // EXPLAIN solo miraba el nodo ancla y podía afirmar un seek. Desde #555
+    // el pipeline sí arranca del índice, y EXPLAIN lo dice como semilla del
+    // pipeline: las filas son las de recorrer la etiqueta.
     let graph = graph_with_people().await?;
+    let people = graph.get_nodes_by_label("Person").await?;
+    for a in &people {
+        for b in &people {
+            if a.id != b.id {
+                graph.add_edge(nopaldb::Edge::new(a.id, b.id, "KNOWS")).await?;
+            }
+        }
+    }
+    let q = r#"find p.name, q.name from (p:Person)-[:KNOWS]->(q:Person) where p.name = "Ana""#;
+    let scan = graph.execute_nql(q).await?;
     graph.execute_statement("create index on Person(name) type hash").await?;
 
-    let plan = explain(
-        &graph,
-        r#"explain find p.name, q.name from (p:Person)-[:KNOWS]->(q:Person) where p.name = "Ana""#,
-    )
-    .await?;
-    assert!(plan.contains("PATTERN PIPELINE"), "plan: {plan}");
-    assert!(!plan.contains("INDEX SEEK"), "plan: {plan}");
+    let plan = explain(&graph, &format!("explain {q}")).await?;
+    assert!(plan.contains("Strategy: PATTERN PIPELINE (seed: INDEX SEEK)"), "plan: {plan}");
+    assert!(plan.contains("Seed: INDEX SEEK (Person_name) on Person.name"), "plan: {plan}");
+    let seeded = graph.execute_nql(q).await?;
+    let cells = |r: &nopaldb::query::nql::QueryResult| -> Vec<Vec<String>> {
+        r.rows().iter().map(|row| r.columns.iter().map(|c| format!("{:?}", row.get(c))).collect()).collect()
+    };
+    assert_eq!(cells(&seeded), cells(&scan));
+    assert_eq!(cells(&scan).len(), 2);
     Ok(())
 }
 

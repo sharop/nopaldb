@@ -5349,6 +5349,31 @@ impl Graph {
         }
     }
 
+    /// El índice de igualdad (hash o btree) de `label.property` y los ids de
+    /// los nodos cuyo valor es [`PropertyValue::same_value`] que alguno de
+    /// `values`, ordenados y sin repetir; `None` si no hay tal índice. Es la
+    /// semilla del pipeline de patrones (#555): en orden de id, los nodos
+    /// salen en el mismo orden que el scan de la etiqueta, que recorre las
+    /// claves del almacenamiento. Los ids pueden incluir nodos que ya no
+    /// tienen la etiqueta o el valor: quien los usa los vuelve a comprobar.
+    pub(crate) async fn equality_seed_ids(
+        &self,
+        label: &str,
+        property: &str,
+        values: &[PropertyValue],
+    ) -> Result<Option<(String, Vec<NodeId>)>> {
+        let Some(index_name) = self.index_manager.find_equality_index(label, property).await else {
+            return Ok(None);
+        };
+        let mut ids = Vec::new();
+        for value in values {
+            ids.extend(self.index_manager.query(&index_name, &IndexQuery::Equals(value.clone())).await?);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(Some((index_name, ids)))
+    }
+
     /// `find_nodes_indexed` para `prop IN [v1, …, vn]`: n consultas de
     /// igualdad al índice (ids deduplicados, en orden de primera aparición)
     /// e hidratación por lectura puntual; sin índice, scan de la etiqueta

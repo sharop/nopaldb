@@ -209,6 +209,11 @@ required-features = ["hybrid"]
 name = "nql_two_hops"
 harness = false
 
+# Un patrón con relaciones que arranca del índice de igualdad de su origen.
+[[bench]]
+name = "nql_index_seed"
+harness = false
+
 [[test]]
 name = "owl_import_integration_test"
 required-features = ["owl-import"]
