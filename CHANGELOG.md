@@ -32,6 +32,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agregación.
 
 ### Performance
+- **Un valor de propiedad se lee en una pasada (#557).** Cada propiedad
+  leída del almacenamiento (MessagePack) o del WAL (JSON) pasaba por un
+  `#[serde(untagged)]` de nueve variantes: copiaba el valor a un búfer
+  intermedio y probaba las variantes en orden, construyendo un error por
+  cada una que no encajaba (un texto fallaba cuatro veces antes de leerse).
+  Ahora un `Visitor` lo lee de una vez con la misma regla de decisión, así
+  que el formato en disco no cambia y lo ya escrito se lee igual. Con 80 000
+  nodos y unas 330 000 aristas, contar los números de un lector pasa de unos
+  15 ms a unos 8,6, y las agregaciones de un salto sobre todo el grafo bajan
+  entre un 7 y un 13 %.
+
 - **Un patrón de varios saltos poda con todo el `where` al expandir
   (#547).** Hasta ahora solo se adelantaban las comparaciones de una
   variable con un literal; el resto esperaba al `where` final, después de
@@ -232,6 +243,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   del scan.
 - bench `nql_index_seed`: las consultas del issue con y sin índice, sobre
   el mismo grafo, de 2 000 a 100 000 nodos.
+- `types::wire_oracle_tests` (#557): el decodificador anterior, entero,
+  queda como oráculo. Sobre 49 entradas de MessagePack y 39 de JSON
+  escritas a mano (cada marcador, bordes de enteros, `u64` que no cabe,
+  NaN y -0.0, bytes UTF-8 y no UTF-8, las formas ambiguas de #300, mapas
+  envueltos y mal envueltos, ext, truncados), y sobre valores al azar
+  codificados en los dos formatos, el lector nuevo da el mismo valor o
+  falla donde el anterior falla. Un valor escrito se lee igual con los dos.
 
 ## [0.11.20] - 2026-12-27
 

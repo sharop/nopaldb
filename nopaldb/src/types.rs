@@ -76,7 +76,7 @@ pub fn fresh_id() -> uuid::Uuid {
 ///   objeto vacío como `Bytes`. Desde 0.9.4 solo esas tres se escriben
 ///   envueltas (`{"$list": …}`, `{"$object": []}`); el resto escribe los
 ///   mismos bytes de siempre, y la lectura conserva el orden de prueba
-///   anterior (ver `WireValue`), así que todo lo ya guardado se lee igual.
+///   anterior (ver `ValueVisitor`), así que todo lo ya guardado se lee igual.
 ///   Lo que se guardó mal antes de 0.9.4 no se distingue de unos bytes y
 ///   sigue leyéndose como `Bytes`. Un valor envuelto no lo lee ≤ 0.9.3.
 ///   Se descartó etiquetar todas las variantes: cambiaría el formato de
@@ -91,22 +91,6 @@ pub enum PropertyValue {
     Bytes(Vec<u8>),
     Object(Vec<(String, PropertyValue)>),
     List(Vec<PropertyValue>),
-}
-
-/// Lo que se lee del storage/WAL. Mismo orden de prueba que el
-/// `#[serde(untagged)]` de hasta 0.9.3, más la forma envuelta al final.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum WireValue {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    String(String),
-    Bytes(Vec<u8>),
-    Object(Vec<(String, PropertyValue)>),
-    List(Vec<PropertyValue>),
-    Tagged(TaggedValue),
 }
 
 #[derive(Deserialize)]
@@ -159,23 +143,111 @@ impl Serialize for PropertyValue {
 
 impl<'de> Deserialize<'de> for PropertyValue {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        Ok(match WireValue::deserialize(deserializer)? {
-            WireValue::Null => PropertyValue::Null,
-            WireValue::Bool(b) => PropertyValue::Bool(b),
-            WireValue::Int(i) => PropertyValue::Int(i),
-            WireValue::Float(f) => PropertyValue::Float(f),
-            WireValue::String(s) => PropertyValue::String(s),
-            WireValue::Bytes(b) => PropertyValue::Bytes(b),
-            WireValue::Object(fields) => PropertyValue::Object(fields),
-            WireValue::List(items) => PropertyValue::List(items),
-            WireValue::Tagged(TaggedValue { list: Some(items), object: None }) => PropertyValue::List(items),
-            WireValue::Tagged(TaggedValue { list: None, object: Some(fields) }) => PropertyValue::Object(fields),
-            WireValue::Tagged(_) => {
-                return Err(serde::de::Error::custom(
-                    "a wrapped property value has exactly one of `$list` or `$object`",
-                ))
-            }
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+/// Lee un valor del storage (MessagePack) o del WAL (JSON) en una pasada.
+///
+/// Decide como el `#[serde(untagged)]` de hasta 0.9.3, con la forma
+/// envuelta de 0.9.4 al final (#300):
+///
+/// - unidad o ausencia → `Null`; un entero → `Int`, y uno sin signo que no
+///   cabe en `i64` → `Float`;
+/// - texto, o bytes UTF-8 → `String`; bytes que no son UTF-8 son un error;
+/// - secuencia: si todos sus elementos son enteros de 0 a 255 (también la
+///   vacía) → `Bytes`; si todos son pares `[texto, valor]` → `Object`; si no
+///   → `List`;
+/// - mapa → la forma envuelta, con exactamente uno de `$list` u `$object`.
+///
+/// Hasta #557 la lectura era ese `untagged`: copiaba cada valor a un búfer
+/// intermedio y probaba las variantes en orden, construyendo un error por
+/// cada una que no encajaba (un texto fallaba cuatro veces). En las
+/// consultas que leen muchos nodos era una parte visible del tiempo. Un
+/// formato con etiqueta habría evitado decidir, pero cambiaría los bytes de
+/// cada valor ya escrito. El decodificador anterior se conserva en las
+/// pruebas como oráculo: los dos dan el mismo valor, o los dos fallan.
+struct ValueVisitor;
+
+impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+    type Value = PropertyValue;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a property value")
+    }
+    fn visit_unit<E>(self) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::Null)
+    }
+    fn visit_none<E>(self) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::Null)
+    }
+    fn visit_bool<E>(self, v: bool) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::Bool(v))
+    }
+    fn visit_i64<E>(self, v: i64) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::Int(v))
+    }
+    fn visit_u64<E>(self, v: u64) -> std::result::Result<PropertyValue, E> {
+        Ok(match i64::try_from(v) {
+            Ok(i) => PropertyValue::Int(i),
+            Err(_) => PropertyValue::Float(v as f64),
         })
+    }
+    fn visit_f64<E>(self, v: f64) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::Float(v))
+    }
+    fn visit_char<E>(self, v: char) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::String(v.to_string()))
+    }
+    fn visit_str<E>(self, v: &str) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::String(v.to_owned()))
+    }
+    fn visit_string<E>(self, v: String) -> std::result::Result<PropertyValue, E> {
+        Ok(PropertyValue::String(v))
+    }
+    fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> std::result::Result<PropertyValue, E> {
+        match std::str::from_utf8(v) {
+            Ok(s) => Ok(PropertyValue::String(s.to_owned())),
+            Err(_) => Err(E::invalid_value(serde::de::Unexpected::Bytes(v), &self)),
+        }
+    }
+    fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> std::result::Result<PropertyValue, E> {
+        match String::from_utf8(v) {
+            Ok(s) => Ok(PropertyValue::String(s)),
+            Err(e) => Err(E::invalid_value(serde::de::Unexpected::Bytes(e.as_bytes()), &self)),
+        }
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<PropertyValue, A::Error> {
+        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+        while let Some(v) = seq.next_element::<PropertyValue>()? {
+            items.push(v);
+        }
+        if items.iter().all(|v| matches!(v, PropertyValue::Int(i) if (0..=255).contains(i))) {
+            return Ok(PropertyValue::Bytes(items.into_iter().map(|v| match v {
+                PropertyValue::Int(i) => i as u8,
+                _ => unreachable!(),
+            }).collect()));
+        }
+        if items.iter().all(|v| matches!(v, PropertyValue::List(pair) if pair.len() == 2 && matches!(pair[0], PropertyValue::String(_)))) {
+            return Ok(PropertyValue::Object(items.into_iter().map(|v| match v {
+                PropertyValue::List(pair) => {
+                    let mut pair = pair.into_iter();
+                    match (pair.next(), pair.next()) {
+                        (Some(PropertyValue::String(k)), Some(v)) => (k, v),
+                        _ => unreachable!(),
+                    }
+                }
+                _ => unreachable!(),
+            }).collect()));
+        }
+        Ok(PropertyValue::List(items))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> std::result::Result<PropertyValue, A::Error> {
+        match TaggedValue::deserialize(serde::de::value::MapAccessDeserializer::new(map))? {
+            TaggedValue { list: Some(items), object: None } => Ok(PropertyValue::List(items)),
+            TaggedValue { list: None, object: Some(fields) } => Ok(PropertyValue::Object(fields)),
+            _ => Err(serde::de::Error::custom("a wrapped property value has exactly one of `$list` or `$object`")),
+        }
     }
 }
 
@@ -1100,6 +1172,247 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+}
+
+/// El lector de una pasada (#557) contra el decodificador que reemplaza.
+#[cfg(test)]
+mod wire_oracle_tests {
+    use super::PropertyValue;
+    use proptest::prelude::*;
+    use serde::Deserialize;
+
+    /// El decodificador de hasta #557, entero: el `untagged` de 0.9.3 con
+    /// la forma envuelta al final, y los valores anidados leídos por él
+    /// mismo, no por el lector nuevo.
+    struct Old(PropertyValue);
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OldWire {
+        Null,
+        Bool(bool),
+        Int(i64),
+        Float(f64),
+        String(String),
+        Bytes(Vec<u8>),
+        Object(Vec<(String, Old)>),
+        List(Vec<Old>),
+        Tagged(OldTagged),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OldTagged {
+        #[serde(rename = "$list", default)]
+        list: Option<Vec<Old>>,
+        #[serde(rename = "$object", default)]
+        object: Option<Vec<(String, Old)>>,
+    }
+
+    fn fields(f: Vec<(String, Old)>) -> Vec<(String, PropertyValue)> {
+        f.into_iter().map(|(k, v)| (k, v.0)).collect()
+    }
+
+    fn items(i: Vec<Old>) -> Vec<PropertyValue> {
+        i.into_iter().map(|v| v.0).collect()
+    }
+
+    impl<'de> Deserialize<'de> for Old {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            Ok(Old(match OldWire::deserialize(d)? {
+                OldWire::Null => PropertyValue::Null,
+                OldWire::Bool(b) => PropertyValue::Bool(b),
+                OldWire::Int(i) => PropertyValue::Int(i),
+                OldWire::Float(f) => PropertyValue::Float(f),
+                OldWire::String(s) => PropertyValue::String(s),
+                OldWire::Bytes(b) => PropertyValue::Bytes(b),
+                OldWire::Object(f) => PropertyValue::Object(fields(f)),
+                OldWire::List(i) => PropertyValue::List(items(i)),
+                OldWire::Tagged(OldTagged { list: Some(i), object: None }) => PropertyValue::List(items(i)),
+                OldWire::Tagged(OldTagged { list: None, object: Some(f) }) => PropertyValue::Object(fields(f)),
+                OldWire::Tagged(_) => return Err(serde::de::Error::custom("exactly one of `$list` or `$object`")),
+            }))
+        }
+    }
+
+    /// El valor escrito (NaN igual a NaN, -0.0 distinto de 0.0), o `None` si
+    /// la lectura falló.
+    fn shown(r: Result<PropertyValue, String>) -> Option<String> {
+        r.ok().map(|v| format!("{v:?}"))
+    }
+
+    fn msgpack_both(bytes: &[u8]) -> (Option<String>, Option<String>) {
+        let new = rmp_serde::from_slice::<PropertyValue>(bytes).map_err(|e| e.to_string());
+        let old = rmp_serde::from_slice::<Old>(bytes).map(|o| o.0).map_err(|e| e.to_string());
+        (shown(new), shown(old))
+    }
+
+    fn json_both(text: &str) -> (Option<String>, Option<String>) {
+        let new = serde_json::from_str::<PropertyValue>(text).map_err(|e| e.to_string());
+        let old = serde_json::from_str::<Old>(text).map(|o| o.0).map_err(|e| e.to_string());
+        (shown(new), shown(old))
+    }
+
+    /// MessagePack escrito a mano: cada marcador que puede llegar, los
+    /// bordes de los enteros, y las formas ambiguas de #300.
+    const MSGPACK: &[&[u8]] = &[
+        &[0xc0],
+        &[0xc2],
+        &[0xc3],
+        &[0x05],
+        &[0xff],
+        &[0xd0, 0x80],
+        &[0xcc, 0xff],
+        &[0xcd, 0x01, 0x00],
+        &[0xcf, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        &[0xcf, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        &[0xcf, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+        &[0xd3, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        &[0xca, 0x3f, 0xc0, 0x00, 0x00],
+        &[0xcb, 0x7f, 0xf8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        &[0xcb, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        &[0xa1, b'a'],
+        &[0xa0],
+        &[0xc4, 0x02, b'h', b'i'],
+        &[0xc4, 0x02, 0xff, 0xfe],
+        &[0xc4, 0x00],
+        // Secuencias: vacía, bytes, un entero fuera de 0–255, un negativo,
+        // un decimal, un booleano.
+        &[0x90],
+        &[0x93, 0x01, 0x02, 0x03],
+        &[0x92, 0x01, 0xcd, 0x01, 0x00],
+        &[0x92, 0xff, 0x01],
+        &[0x92, 0xd0, 0x05, 0x01],
+        &[0x92, 0xca, 0x3f, 0x80, 0x00, 0x00, 0x01],
+        &[0x92, 0xc3, 0x01],
+        // Pares `[texto, valor]`: objeto; con una clave en bytes; mezclados
+        // con algo que no es par; un trío; una clave numérica.
+        &[0x91, 0x92, 0xa1, b'k', 0x01],
+        &[0x92, 0x92, 0xa1, b'k', 0x01, 0x92, 0xa1, b'j', 0xa1, b'x'],
+        &[0x91, 0x92, 0xc4, 0x01, b'k', 0x01],
+        &[0x92, 0x92, 0xa1, b'k', 0x01, 0x05],
+        &[0x91, 0x93, 0xa1, b'k', 0x01, 0x02],
+        &[0x91, 0x92, 0x01, 0x01],
+        &[0x91, 0x92, 0xa1, b'k', 0x92, 0xa1, b'j', 0x01],
+        &[0x91, 0x92, 0xa1, b'k', 0x91, 0x92, 0xa1, b'j', 0x01],
+        &[0x91, 0x90],
+        &[0x92, 0x90, 0x90],
+        &[0x91, 0x92, 0xa1, b'k', 0x90],
+        // Mapas: las dos formas envueltas, las dos juntas, ninguna, otra
+        // clave, una clave numérica, y una lista envuelta con un objeto.
+        &[0x81, 0xa5, b'$', b'l', b'i', b's', b't', 0x92, 0x01, 0x02],
+        &[0x81, 0xa7, b'$', b'o', b'b', b'j', b'e', b'c', b't', 0x90],
+        &[0x82, 0xa5, b'$', b'l', b'i', b's', b't', 0x90, 0xa7, b'$', b'o', b'b', b'j', b'e', b'c', b't', 0x90],
+        &[0x80],
+        &[0x81, 0xa1, b'x', 0x01],
+        &[0x81, 0x01, 0x01],
+        &[0x81, 0xa5, b'$', b'l', b'i', b's', b't', 0x91, 0x81, 0xa7, b'$', b'o', b'b', b'j', b'e', b'c', b't', 0x90],
+        &[0x81, 0xa5, b'$', b'l', b'i', b's', b't', 0xc0],
+        // Ext, truncado y un marcador reservado.
+        &[0xd4, 0x01, 0x05],
+        &[0x92, 0x01],
+        &[0xc1],
+    ];
+
+    const JSON: &[&str] = &[
+        "null", "true", "false", "0", "-1", "9223372036854775807", "9223372036854775808",
+        "18446744073709551615", "-9223372036854775808", "1.5", "-0.0", "1e308", "\"a\"", "\"\"",
+        "[]", "[1,2,3]", "[1,256]", "[-1,1]", "[1.0,1]", "[true,1]", "[[\"k\",1]]",
+        "[[\"k\",1],[\"j\",\"x\"]]", "[[\"k\",1],5]", "[[\"k\",1,2]]", "[[1,1]]", "[[]]", "[[],[]]",
+        "[[\"k\",[]]]", "[[\"k\",[[\"j\",1]]]]", "{\"$list\":[1,2]}", "{\"$object\":[]}",
+        "{\"$object\":[[\"k\",1]]}", "{\"$list\":[],\"$object\":[]}", "{}", "{\"x\":1}",
+        "{\"$list\":[{\"$object\":[]}]}", "{\"$list\":null}", "[1,", "nul",
+    ];
+
+    #[test]
+    fn handwritten_msgpack_reads_as_before() {
+        let mut errors = 0;
+        for bytes in MSGPACK {
+            let (new, old) = msgpack_both(bytes);
+            assert_eq!(new, old, "{bytes:02x?}");
+            errors += usize::from(new.is_none());
+        }
+        // Las dos ramas se ejercitan: valores leídos y errores.
+        assert!(errors >= 6 && errors < MSGPACK.len() / 2, "{errors}");
+    }
+
+    #[test]
+    fn handwritten_json_reads_as_before() {
+        let mut errors = 0;
+        for text in JSON {
+            let (new, old) = json_both(text);
+            assert_eq!(new, old, "{text}");
+            errors += usize::from(new.is_none());
+        }
+        assert!(errors >= 4 && errors < JSON.len() / 2, "{errors}");
+    }
+
+    /// Valores JSON cualquiera, con mapas de claves cualesquiera.
+    fn arb_json() -> impl Strategy<Value = serde_json::Value> {
+        let leaf = prop_oneof![
+            Just(serde_json::Value::Null),
+            any::<bool>().prop_map(serde_json::Value::Bool),
+            any::<i64>().prop_map(|i| i.into()),
+            any::<u64>().prop_map(|u| u.into()),
+            (0u8..=255).prop_map(|u| u.into()),
+            any::<f64>().prop_filter("finito", |f| f.is_finite()).prop_map(|f| f.into()),
+            prop_oneof![Just("k".to_string()), Just("$list".to_string()), "[a-z]{0,3}"].prop_map(serde_json::Value::String),
+        ];
+        leaf.prop_recursive(4, 48, 5, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..5).prop_map(serde_json::Value::Array),
+                (prop_oneof![Just("k".to_string()), "[a-z]{1,2}"], inner.clone())
+                    .prop_map(|(k, v)| serde_json::Value::Array(vec![k.into(), v])),
+                proptest::collection::vec(
+                    (prop_oneof![Just("$list".to_string()), Just("$object".to_string()), "[a-z]{1,2}"], inner),
+                    0..3
+                )
+                .prop_map(|kv| serde_json::Value::Object(kv.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// Valores de propiedad cualesquiera, con las formas ambiguas de #300.
+    fn arb_value() -> impl Strategy<Value = PropertyValue> {
+        let leaf = prop_oneof![
+            Just(PropertyValue::Null),
+            any::<bool>().prop_map(PropertyValue::Bool),
+            any::<i64>().prop_map(PropertyValue::Int),
+            (0i64..=255).prop_map(PropertyValue::Int),
+            any::<f64>().prop_map(PropertyValue::Float),
+            "[a-z]{0,3}".prop_map(PropertyValue::String),
+            proptest::collection::vec(any::<u8>(), 0..4).prop_map(PropertyValue::Bytes),
+        ];
+        leaf.prop_recursive(4, 48, 5, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..5).prop_map(PropertyValue::List),
+                proptest::collection::vec(("[a-z]{0,2}", inner), 0..4).prop_map(PropertyValue::Object),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        #[test]
+        fn any_encoded_value_reads_as_before(v in arb_json()) {
+            let bytes = rmp_serde::to_vec(&v).unwrap();
+            let (new, old) = msgpack_both(&bytes);
+            prop_assert_eq!(new, old, "msgpack {}", v);
+            let text = serde_json::to_string(&v).unwrap();
+            let (new, old) = json_both(&text);
+            prop_assert_eq!(new, old, "json {}", text);
+        }
+
+        #[test]
+        fn a_written_value_reads_back_the_same(v in arb_value()) {
+            let bytes = rmp_serde::to_vec(&v).unwrap();
+            let back = rmp_serde::from_slice::<PropertyValue>(&bytes).unwrap();
+            prop_assert_eq!(format!("{back:?}"), format!("{v:?}"));
+            let old = rmp_serde::from_slice::<Old>(&bytes).unwrap().0;
+            prop_assert_eq!(format!("{old:?}"), format!("{v:?}"));
         }
     }
 }
